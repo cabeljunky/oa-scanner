@@ -3,6 +3,7 @@ package testutil
 import (
 	"archive/tar"
 	"bytes"
+	"io"
 	"testing"
 
 	"github.com/google/go-containerregistry/pkg/name"
@@ -28,12 +29,23 @@ func PushNPMImage(t *testing.T, host string, opts ...remote.Option) (string, str
 		"app/package.json":                       `{"name":"app","version":"1.0.0","dependencies":{"left-pad":"1.3.0"}}`,
 	}
 	for n, content := range files {
-		_ = tw.WriteHeader(&tar.Header{Name: n, Mode: 0o644, Size: int64(len(content)), Typeflag: tar.TypeReg})
-		_, _ = tw.Write([]byte(content))
+		if err := tw.WriteHeader(&tar.Header{Name: n, Mode: 0o644, Size: int64(len(content)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
 	}
-	_ = tw.Close()
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
 
-	layer, err := tarball.LayerFromReader(&buf)
+	// The opener is called once per read of the layer (digest, upload), so it
+	// hands out a new reader over the same bytes each time.
+	data := buf.Bytes()
+	layer, err := tarball.LayerFromOpener(func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(data)), nil
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
