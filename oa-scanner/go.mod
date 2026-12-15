@@ -1,6 +1,6 @@
 module oa-scanner
 
-go 1.27.3
+go 1.27.5
 
 require (
 	github.com/anchore/syft v1.57.2
