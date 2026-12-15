@@ -731,6 +731,35 @@ the reason, and webhook and trigger decisions. Secrets are never logged, only
 
 ## Development
 
+### CI and releases
+
+GitHub Actions (`.github/workflows/`):
+
+- **`ci.yml`**: on every push to `master` and every pull request:
+  - **Validate code:** gofmt, `go mod tidy -diff`, `go mod verify`, `go vet`, staticcheck and govulncheck (`make validate` runs the same).
+  - **Unit tests:** run with the race detector and coverage.
+  - **Container:** the image is built and checked with `test/container-structure-test.yaml`.
+- **`release.yml`**: releases have a `YYYYMM-index` version, e.g. `202612-1`, `202612-2`, `202701-1`.
+  - **Start a release:** *Actions → Release → Run workflow* (or `gh workflow run release.yml`) on `master`.
+    The next index of the current month (UTC) is taken from the existing tags.
+    Pushing a tag yourself (`git tag 202612-3 && git push origin 202612-3`) also starts a release.
+  - Runs the CI checks first.
+  - Pushes `ghcr.io/<owner>/oa-scanner` for `linux/amd64` and `linux/arm64`, tagged `202612-1`, `202612` (newest of the month) and `latest`.
+  - Attaches an SBOM and provenance attestation, and signs the image keyless with cosign.
+  - Creates the git tag (when started by hand) and the GitHub release.
+- **`dependabot.yml`**: weekly update pull requests (Mondays), each checked by `ci.yml`:
+  - **Go modules:** minor and patch updates come grouped in one pull request; major updates and security fixes come separately.
+  - **GitHub Actions:** the actions the workflows use.
+  - **Base images:** `dhi.io/golang` and `dhi.io/static` in `Containerfile` and `.devcontainer/Dockerfile`.
+  - **Compose images:** PostgreSQL and Traefik in `compose.yaml`. New PostgreSQL major versions are skipped: they need a data upgrade.
+    The image tags are literals for this; to run other images, override them in `compose.override.yaml`.
+
+The base images come from `dhi.io`, so the repository needs the secrets
+`DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` (a Docker Hub access token with access
+to Docker Hardened Images). Add them as Actions secrets and, for
+Dependabot's base-image updates, also as Dependabot secrets.
+
+
 ```
 .
 ├── .devcontainer/          Dev container (DHI golang base image)

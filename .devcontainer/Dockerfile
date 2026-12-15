@@ -1,7 +1,7 @@
 # Docker Hardened Image (DHI) for Go — "-dev" variant includes a shell and apt,
 # which a dev container needs. Requires: docker login dhi.io
-ARG GO_VERSION=1.27
-FROM dhi.io/golang:${GO_VERSION}-debian13-dev
+# Dependabot updates the tag (.github/dependabot.yml); keep it a literal.
+FROM dhi.io/golang:1.27-debian13-dev
 
 ARG USERNAME=dev
 ARG USER_UID=1000

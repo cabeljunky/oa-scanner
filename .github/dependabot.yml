@@ -1,0 +1,76 @@
+# Dependabot keeps the dependencies up to date with weekly pull requests.
+# Every pull request runs the CI workflow (code checks, tests, container test).
+version: 2
+
+registries:
+  # Docker Hardened Images (base images of Containerfile and the devcontainer).
+  # Needs the Dependabot secrets DOCKERHUB_USERNAME and DOCKERHUB_TOKEN
+  # (Settings > Secrets and variables > Dependabot).
+  dhi:
+    type: docker-registry
+    url: dhi.io
+    username: ${{secrets.DOCKERHUB_USERNAME}}
+    password: ${{secrets.DOCKERHUB_TOKEN}}
+    replaces-base: false
+
+updates:
+  # Go modules. Minor and patch updates come as one pull request; major
+  # updates (new import paths) one by one. Security updates are separate.
+  - package-ecosystem: gomod
+    directory: /oa-scanner
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 10
+    commit-message:
+      prefix: "deps(go)"
+    groups:
+      go-modules:
+        applies-to: version-updates
+        update-types: [minor, patch]
+      go-security:
+        applies-to: security-updates
+        patterns: ["*"]
+
+  # Actions used by the workflows.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: "deps(actions)"
+    groups:
+      github-actions:
+        patterns: ["*"]
+
+  # Base images of Containerfile and the devcontainer (dhi.io/golang,
+  # dhi.io/static).
+  - package-ecosystem: docker
+    directories: [/, /.devcontainer]
+    registries: [dhi]
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: "deps(image)"
+    groups:
+      base-images:
+        patterns: ["*"]
+
+  # Images of compose.yaml (PostgreSQL, Traefik). A new PostgreSQL major
+  # version needs a data upgrade (pg_upgrade or dump/restore), so those are
+  # left to a deliberate change.
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: "deps(compose)"
+    ignore:
+      - dependency-name: "postgres"
+        update-types: ["version-update:semver-major"]
+    groups:
+      compose-images:
+        patterns: ["*"]

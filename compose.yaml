@@ -8,7 +8,10 @@
 # Profiles can also be set once in .env: COMPOSE_PROFILES=openartifact,traefik
 #
 # Configuration:
-#   .env                     compose variables: profiles, secrets, domains, ports, images
+#   .env                     compose variables: profiles, secrets, domains, ports
+#
+# The image tags below are literals so Dependabot can update them; to run
+# another image, override it in compose.override.yaml.
 #   config/oa-scanner.yaml   every oa-scanner setting; edits restart the scanner
 #   openartifact.env         optional; any OpenArtifact setting (see openartifact.env.example)
 
@@ -70,7 +73,7 @@ services:
   # Fails the profile early when a required secret is missing. (Compose's
   # ${VAR:?} would also block the scanner-only setup, which needs none.)
   openartifact-check:
-    image: ${POSTGRES_IMAGE:-docker.io/postgres:19-alpine}
+    image: docker.io/postgres:19-alpine
     profiles: [openartifact]
     restart: "no"
     network_mode: none
@@ -91,7 +94,7 @@ services:
         exit 1
 
   postgres:
-    image: ${POSTGRES_IMAGE:-docker.io/postgres:19-alpine}
+    image: docker.io/postgres:19-alpine
     profiles: [openartifact]
     restart: unless-stopped
     security_opt:
@@ -199,7 +202,7 @@ services:
   # Profile "traefik": reverse proxy with TLS (Let's Encrypt)
   # ---------------------------------------------------------------------------
   traefik:
-    image: ${TRAEFIK_IMAGE:-docker.io/traefik:v3}
+    image: docker.io/traefik:v3
     profiles: [traefik]
     restart: unless-stopped
     read_only: true

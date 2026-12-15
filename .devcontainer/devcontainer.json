@@ -1,10 +1,7 @@
 {
   "name": "oa-scanner",
   "build": {
-    "dockerfile": "Dockerfile",
-    "args": {
-      "GO_VERSION": "1.27"
-    }
+    "dockerfile": "Dockerfile"
   },
   "remoteUser": "dev",
   "updateRemoteUserUID": true,

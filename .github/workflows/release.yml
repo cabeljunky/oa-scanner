@@ -1,0 +1,177 @@
+# Publishes a container image with a YYYYMM-index version, e.g. 202612-1,
+# 202612-2, 202701-1: the year and month of the release and a counter that
+# starts at 1 every month.
+#
+# Start a release:
+#   - Actions > Release > Run workflow (or: gh workflow run release.yml):
+#     the next version of the current month (UTC) is worked out from the
+#     existing tags, and the tag is created once the image is published.
+#   - or push a tag yourself: git tag 202612-1 && git push origin 202612-1
+#
+# The image goes to ghcr.io/<owner>/oa-scanner for linux/amd64 and linux/arm64,
+# tagged <version>, <YYYYMM> (newest of the month) and latest, with an SBOM and
+# provenance attestation, signed keyless with cosign.
+name: Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["[0-9][0-9][0-9][0-9][0-9][0-9]-[0-9]*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release # one release at a time, so two runs never pick the same index
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository_owner }}/oa-scanner
+
+jobs:
+  version:
+    name: Determine version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      month: ${{ steps.version.outputs.month }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # all tags
+
+      - name: Version
+        id: version
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            version="$GITHUB_REF_NAME"
+            if ! printf '%s' "$version" | grep -Eq '^[0-9]{4}(0[1-9]|1[0-2])-[1-9][0-9]*$'; then
+              echo "::error::Tag $version is not a YYYYMM-index version (e.g. 202612-1)"
+              exit 1
+            fi
+          elif [ "$GITHUB_REF_NAME" != "${{ github.event.repository.default_branch }}" ]; then
+            echo "::error::Releases are made from ${{ github.event.repository.default_branch }}, not $GITHUB_REF_NAME"
+            exit 1
+          else
+            month=$(date -u +%Y%m)
+            last=$(git tag -l "${month}-*" | sed -n "s/^${month}-\([0-9][0-9]*\)$/\1/p" | sort -n | tail -1)
+            version="${month}-$(( ${last:-0} + 1 ))"
+            if git rev-parse -q --verify "refs/tags/$version" >/dev/null; then
+              echo "::error::Tag $version already exists"
+              exit 1
+            fi
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "month=${version%-*}" >> "$GITHUB_OUTPUT"
+          echo "Release version: \`$version\`" >> "$GITHUB_STEP_SUMMARY"
+
+  ci:
+    name: Validate and test
+    uses: ./.github/workflows/ci.yml
+    secrets: inherit
+
+  publish:
+    name: Build, push and sign image
+    runs-on: ubuntu-latest
+    needs: [version, ci]
+    permissions:
+      contents: write   # tag and GitHub release
+      packages: write   # push to ghcr.io
+      id-token: write   # cosign keyless signing
+      attestations: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: docker/login-action@v3
+        with:
+          registry: dhi.io
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Image tags and labels
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=${{ needs.version.outputs.version }}
+            type=raw,value=${{ needs.version.outputs.month }}
+            type=raw,value=latest
+            type=sha,format=long
+          labels: |
+            org.opencontainers.image.version=${{ needs.version.outputs.version }}
+
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Containerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          sbom: true
+          provenance: mode=max
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - uses: sigstore/cosign-installer@v3
+
+      - name: Sign image (keyless)
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          images=""
+          for tag in $TAGS; do images="$images ${tag}@${DIGEST}"; done
+          cosign sign --yes $images
+
+      - name: Install container-structure-test
+        run: |
+          curl -fsSL -o /usr/local/bin/container-structure-test \
+            https://github.com/GoogleContainerTools/container-structure-test/releases/latest/download/container-structure-test-linux-amd64
+          chmod +x /usr/local/bin/container-structure-test
+
+      - name: Structure test of the published image
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}
+        run: |
+          docker pull --platform linux/amd64 "$IMAGE"
+          container-structure-test test --image "$IMAGE" --config test/container-structure-test.yaml
+
+      # A run started by hand creates its tag here, on the commit it built.
+      # Tags pushed with GITHUB_TOKEN start no new workflow run.
+      - name: Create tag
+        if: github.ref_type != 'tag'
+        run: |
+          git tag "$VERSION" "$GITHUB_SHA"
+          git push origin "refs/tags/$VERSION"
+
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          gh release create "$VERSION" --title "$VERSION" --generate-notes --verify-tag \
+            --notes "Container image: \`${IMAGE}:${VERSION}\` (\`${DIGEST}\`)
+
+          Verify the signature:
+          \`\`\`
+          cosign verify ${IMAGE}@${DIGEST} \\
+            --certificate-identity-regexp 'https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@.*' \\
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+          \`\`\`"
