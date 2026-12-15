@@ -198,7 +198,7 @@ func (w *ScannerWorker) oaCall(ctx context.Context, method, path string, body []
 	if err != nil {
 		return 0, nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	return resp.StatusCode, data, nil
 }

@@ -25,7 +25,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/anchore/stereoscope"
 	"github.com/anchore/syft/syft"
 	"github.com/anchore/syft/syft/format"
 	"github.com/anchore/syft/syft/format/cyclonedxjson"
@@ -204,7 +203,7 @@ func (w *ScannerWorker) repositoryInfo(ctx context.Context, repo string) (Reposi
 	if err != nil {
 		return Repository{}, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return Repository{}, fmt.Errorf("GET /api/v1/repository/%s returned HTTP %d", repo, resp.StatusCode)
 	}
@@ -247,8 +246,6 @@ func (g *syftGenerator) remoteOpts(ctx context.Context) []remote.Option {
 }
 
 func (g *syftGenerator) Generate(ctx context.Context, ref string) ([]byte, int, error) {
-	defer stereoscope.Cleanup() // remove unpacked layers from the temp dir
-
 	// Pull with go-containerregistry rather than syft's own registry client:
 	// it lets us fix OpenArtifact's relative token realm (see transport.go).
 	var nameOpts []name.Option
@@ -268,7 +265,11 @@ func (g *syftGenerator) Generate(ctx context.Context, ref string) ([]byte, int, 
 	if err != nil {
 		return nil, 0, err
 	}
-	defer os.RemoveAll(dir)
+	defer func() {
+		if err := os.RemoveAll(dir); err != nil {
+			logWarn("Could not remove the temporary image directory %s: %v", dir, err)
+		}
+	}()
 	lp, err := layout.Write(dir, empty.Index)
 	if err != nil {
 		return nil, 0, err
@@ -281,7 +282,13 @@ func (g *syftGenerator) Generate(ctx context.Context, ref string) ([]byte, int, 
 	if err != nil {
 		return nil, 0, fmt.Errorf("open image: %w", err)
 	}
-	defer src.Close()
+	// Closing the source cleans up the image (image.Image.Cleanup): the layers
+	// syft unpacked into its temporary directory.
+	defer func() {
+		if err := src.Close(); err != nil {
+			logWarn("Could not remove the unpacked layers of %s: %v", ref, err)
+		}
+	}()
 
 	s, err := syft.CreateSBOM(ctx, src, syft.DefaultCreateSBOMConfig())
 	if err != nil {

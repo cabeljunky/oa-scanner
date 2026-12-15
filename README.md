@@ -7,7 +7,10 @@ OpenArtifact never scans on upload: scans are started through its API. oa-scanne
 does that for you:
 
 - **On a schedule** – cron expression (`OA_SCAN_CRON`, default every 6 hours; `OA_SCAN_CRON_ENABLED=false` turns it off)
-- **On startup** – one full sweep when the process starts (`OA_SCAN_ON_STARTUP`)
+- **On startup** – one full sweep when the process starts (`OA_SCAN_ON_STARTUP`).
+  Artifacts that OpenArtifact already scanned (status `completed`, same scanners)
+  after the last scheduled `OA_SCAN_CRON` run are skipped, so a restart does not
+  scan every image again. With the cron scan off, the startup sweep scans everything
 - **On request** – `POST /scan` (all repositories) or `POST /scan?repo=<name>`
 - **On upload** – `POST /webhook` receives OpenArtifact webhook events and scans the new package
 
@@ -667,7 +670,7 @@ services:
 | `OA_CONFIG` | – | YAML config file (same as `-config <path>`); its settings win over environment variables. A missing file is reported, not fatal. See [config file](#config-file-yaml) |
 | `OA_SCAN_CRON` | `0 */6 * * *` | Cron schedule for full sweeps. `off` / `disabled` also disables it |
 | `OA_SCAN_CRON_ENABLED` | `true` | `false` switches the periodic cron scan off. Startup scans, webhooks and `POST /scan` still work |
-| `OA_SCAN_ON_STARTUP` | `true` | Run a full sweep at startup |
+| `OA_SCAN_ON_STARTUP` | `true` | Run a full sweep at startup. It skips artifacts scanned after the last scheduled cron run (read from `GET …/vuln/scans`) |
 | `OA_WEBHOOK_SECRET` / `_FILE` | – | HMAC secret for `/webhook`. Unset means signatures are not checked |
 | `OA_TRIGGER_TOKEN` / `_FILE` | – | Bearer token required by `POST /scan`. Unset means the endpoint is open (a warning is logged) |
 | `OA_SCANNERS` | – | Comma-separated scanners: `osv`, `trivy`, `grype`. Empty means the server default (`osv`). See [multiple scanners](#multiple-scanners). An unknown name stops the program at startup |
