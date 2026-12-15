@@ -1,0 +1,5 @@
+*
+!oa-scanner/go.mod
+!oa-scanner/go.sum
+!oa-scanner/*.go
+oa-scanner/*_test.go

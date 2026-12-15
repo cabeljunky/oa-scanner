@@ -1,0 +1,257 @@
+# oa-scanner with optional OpenArtifact and Traefik.
+#
+#   cp .env.example .env                  # fill in the secrets
+#   docker compose up -d                  # oa-scanner only (OpenArtifact runs elsewhere)
+#   docker compose --profile openartifact up -d               # + OpenArtifact and PostgreSQL
+#   docker compose --profile openartifact --profile traefik up -d   # + Traefik in front
+#
+# Profiles can also be set once in .env: COMPOSE_PROFILES=openartifact,traefik
+#
+# Configuration:
+#   .env                     compose variables: profiles, secrets, domains, ports, images
+#   config/oa-scanner.yaml   every oa-scanner setting; edits restart the scanner
+#   openartifact.env         optional; any OpenArtifact setting (see openartifact.env.example)
+
+name: oa-scanner
+
+services:
+  # ---------------------------------------------------------------------------
+  # oa-scanner (always started)
+  # ---------------------------------------------------------------------------
+  oa-scanner:
+    build:
+      context: .
+      dockerfile: Containerfile
+    image: ${OA_SCANNER_IMAGE:-oa-scanner:local}
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      # All other settings live in config/oa-scanner.yaml. The file wins over
+      # these variables; they fill in what it leaves out. Empty values are ignored.
+      OA_CONFIG: /config/oa-scanner.yaml
+      OA_TOKEN: ${OA_TOKEN:-}
+      OA_WEBHOOK_SECRET: ${OA_WEBHOOK_SECRET:-}
+      OA_TRIGGER_TOKEN: ${OA_TRIGGER_TOKEN:-}
+      OA_DEBUG: ${OA_DEBUG:-}
+    volumes:
+      # The directory, not the file: single-file mounts miss editor saves.
+      - ./config:/config:ro
+      # Public keys for OA_VERIFY_SIGNATURES (verify.trust_keys in the config).
+      - ./keys:/keys:ro
+      # syft unpacks images in /tmp; a volume instead of RAM for large images.
+      - scanner_tmp:/tmp
+    ports:
+      # Webhook, POST /scan and /healthz. Loopback only by default.
+      - "${OA_SCANNER_BIND:-127.0.0.1}:${OA_SCANNER_PORT:-9090}:9090"
+    depends_on:
+      openartifact:
+        condition: service_healthy
+        required: false # OpenArtifact may run outside this project
+    networks:
+      # Only the backend network: Traefik and the internet-facing side can't
+      # reach it. OpenArtifact calls the webhook at
+      # http://${OA_SCANNER_HOSTNAME:-oa-scanner.internal}:9090/webhook.
+      backend:
+        aliases:
+          - ${OA_SCANNER_HOSTNAME:-oa-scanner.internal}
+    healthcheck:
+      test: ["CMD", "/oa-scanner", "-healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+  # ---------------------------------------------------------------------------
+  # Profile "openartifact": OpenArtifact and its PostgreSQL
+  # ---------------------------------------------------------------------------
+  # Fails the profile early when a required secret is missing. (Compose's
+  # ${VAR:?} would also block the scanner-only setup, which needs none.)
+  openartifact-check:
+    image: ${POSTGRES_IMAGE:-docker.io/postgres:19-alpine}
+    profiles: [openartifact]
+    restart: "no"
+    network_mode: none
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      AUTH_HMAC_KEY: ${AUTH_HMAC_KEY:-}
+      OPENARTIFACT_SECRET_KEY: ${OPENARTIFACT_SECRET_KEY:-}
+    entrypoint:
+      - sh
+      - -c
+      - |
+        missing=""
+        [ -n "$$POSTGRES_PASSWORD" ] || missing="$$missing POSTGRES_PASSWORD"
+        [ -n "$$AUTH_HMAC_KEY" ] || missing="$$missing AUTH_HMAC_KEY"
+        [ -n "$$OPENARTIFACT_SECRET_KEY" ] || missing="$$missing OPENARTIFACT_SECRET_KEY"
+        [ -z "$$missing" ] && exit 0
+        echo "Set in .env (openssl rand -hex 32):$$missing" >&2
+        exit 1
+
+  postgres:
+    image: ${POSTGRES_IMAGE:-docker.io/postgres:19-alpine}
+    profiles: [openartifact]
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      openartifact-check:
+        condition: service_completed_successfully
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      POSTGRES_DB: ${POSTGRES_DB:-artifact_repo}
+    volumes:
+      # Postgres 18+ keeps data under /var/lib/postgresql/<major>/docker.
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - database
+
+  openartifact:
+    # No published image: built from the upstream repository. Set
+    # OPENARTIFACT_IMAGE to a prebuilt image to skip the build.
+    build:
+      context: ${OPENARTIFACT_GIT:-https://github.com/openartifact/openartifact.git}#${OPENARTIFACT_REF:-main}
+      dockerfile: docker/Dockerfile
+      args:
+        VERSION: ${OPENARTIFACT_VERSION:-dev}
+        COMMIT: ${OPENARTIFACT_REF:-main}
+        # dhi needs `docker login dhi.io`; distroless pulls anonymously.
+        RUNTIME: ${OPENARTIFACT_RUNTIME:-dhi}
+        # Bundled scanners: none, trivy, grype or all (rebuild after a change).
+        SCANNERS: ${OPENARTIFACT_SCANNERS:-all}
+    image: ${OPENARTIFACT_IMAGE:-openartifact:local}
+    profiles: [openartifact]
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      openartifact-check:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    # Every other OpenArtifact setting: copy openartifact.env.example to
+    # openartifact.env. The keys under `environment` below win over that file.
+    env_file:
+      - path: openartifact.env
+        required: false
+    environment:
+      SERVER_HOST: 0.0.0.0
+      SERVER_PORT: 8080
+      DB_DRIVER: postgres
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USER: ${POSTGRES_USER:-postgres}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-}
+      DB_NAME: ${POSTGRES_DB:-artifact_repo}
+      DB_SSLMODE: disable # the bundled Postgres is local-only, without TLS
+      STORAGE_PATH: /var/lib/artifacts
+      OPENARTIFACT_BACKUP_DIR: /var/lib/openartifact/backups
+      OPENARTIFACT_SCANNER_CACHE_DIR: /var/cache/openartifact/scanners
+      AUTH_HMAC_KEY: ${AUTH_HMAC_KEY:-}
+      # Never change it afterwards: it decrypts the stored secrets.
+      OPENARTIFACT_SECRET_KEY: ${OPENARTIFACT_SECRET_KEY:-}
+      # Public URL, e.g. https://artifact.example.com (with traefik: https://${OPENARTIFACT_DOMAIN}).
+      BASE_URL: ${BASE_URL:-}
+      # Proxy CIDRs whose X-Forwarded-* headers are believed (Traefik's network).
+      OPENARTIFACT_TRUSTED_PROXIES: ${OPENARTIFACT_TRUSTED_PROXIES:-}
+      # Needed so webhooks can reach oa-scanner on the backend network (a private address).
+      OPENARTIFACT_ALLOW_PRIVATE_UPSTREAMS: ${OPENARTIFACT_ALLOW_PRIVATE_UPSTREAMS:-true}
+    ports:
+      - "${OPENARTIFACT_BIND:-127.0.0.1}:${OPENARTIFACT_PORT:-8080}:8080"
+    volumes:
+      - artifacts_data:/var/lib/artifacts
+      - backups_data:/var/lib/openartifact/backups
+      - scanner_cache:/var/cache/openartifact/scanners
+    networks:
+      frontend: {} # Traefik, upstream registries
+      backend: # oa-scanner
+        aliases:
+          - ${OPENARTIFACT_HOSTNAME:-openartifact.internal}
+      database: {} # PostgreSQL
+    healthcheck:
+      test: ["CMD", "/app/openartifact", "-healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.openartifact.rule: Host(`${OPENARTIFACT_DOMAIN:-openartifact.localhost}`)
+      traefik.http.routers.openartifact.entrypoints: websecure
+      traefik.http.routers.openartifact.tls: "true"
+      traefik.http.routers.openartifact.tls.certresolver: ${TRAEFIK_CERTRESOLVER:-letsencrypt}
+      traefik.http.services.openartifact.loadbalancer.server.port: "8080"
+
+  # ---------------------------------------------------------------------------
+  # Profile "traefik": reverse proxy with TLS (Let's Encrypt)
+  # ---------------------------------------------------------------------------
+  traefik:
+    image: ${TRAEFIK_IMAGE:-docker.io/traefik:v3}
+    profiles: [traefik]
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    command:
+      - --providers.docker=true
+      - --providers.docker.exposedbydefault=false
+      - --providers.docker.network=${OA_FRONTEND_NETWORK:-oa-frontend}
+      - --entrypoints.web.address=:80
+      - --entrypoints.web.http.redirections.entrypoint.to=websecure
+      - --entrypoints.web.http.redirections.entrypoint.scheme=https
+      - --entrypoints.websecure.address=:443
+      # Traefik v3 cuts requests off after 60s by default; image pushes and
+      # large uploads need unlimited read/write timeouts.
+      - --entrypoints.websecure.transport.respondingtimeouts.readtimeout=0
+      - --entrypoints.websecure.transport.respondingtimeouts.writetimeout=0
+      - --certificatesresolvers.letsencrypt.acme.email=${TRAEFIK_ACME_EMAIL:-}
+      - --certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json
+      - --certificatesresolvers.letsencrypt.acme.httpchallenge.entrypoint=web
+      - --log.level=${TRAEFIK_LOG_LEVEL:-INFO}
+      - --api.dashboard=false
+    ports:
+      - "${TRAEFIK_HTTP_PORT:-80}:80"
+      - "${TRAEFIK_HTTPS_PORT:-443}:443"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - traefik_letsencrypt:/letsencrypt
+    networks:
+      - frontend
+
+volumes:
+  postgres_data:
+  artifacts_data:
+  backups_data:
+  scanner_cache:
+  traefik_letsencrypt:
+  scanner_tmp:
+
+networks:
+  # Traefik <-> OpenArtifact. Not internal: OpenArtifact reaches upstream
+  # registries and Let's Encrypt through it.
+  frontend:
+    name: ${OA_FRONTEND_NETWORK:-oa-frontend}
+  # OpenArtifact <-> oa-scanner. Not internal either: the scanner needs egress
+  # for origin sync and signature checks (ghcr.io, docker.io, ...). Set
+  # OA_BACKEND_EXTERNAL=true to join the network of an OpenArtifact that runs
+  # in another compose project.
+  backend:
+    name: ${OA_BACKEND_NETWORK:-oa-backend}
+    external: ${OA_BACKEND_EXTERNAL:-false}
+  # OpenArtifact <-> PostgreSQL, no outside access.
+  database:
+    name: ${OA_DATABASE_NETWORK:-oa-database}
+    internal: true

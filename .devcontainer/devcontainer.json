@@ -1,0 +1,30 @@
+{
+  "name": "oa-scanner",
+  "build": {
+    "dockerfile": "Dockerfile",
+    "args": {
+      "GO_VERSION": "1.27"
+    }
+  },
+  "remoteUser": "dev",
+  "updateRemoteUserUID": true,
+  "forwardPorts": [9090],
+  "portsAttributes": {
+    "9090": { "label": "oa-scanner webhook" }
+  },
+  "containerEnv": {
+    "LISTEN_ADDR": ":9090",
+    "OA_DEBUG": "true",
+    "OA_URL": "http://host.docker.internal:8080"
+  },
+  "runArgs": ["--add-host=host.docker.internal:host-gateway"],
+  "postCreateCommand": "cd oa-scanner && go mod download",
+  "customizations": {
+    "vscode": {
+      "extensions": ["golang.go"]
+    },
+    "jetbrains": {
+      "backend": "GoLand"
+    }
+  }
+}

@@ -1,0 +1,42 @@
+# oa-scanner configuration for compose.yaml. Every key is documented in the
+# README ("Config file (YAML)"). The scanner restarts itself when this file
+# changes. Secrets (OA_TOKEN, OA_WEBHOOK_SECRET, OA_TRIGGER_TOKEN) come from .env.
+
+url: http://openartifact.internal:8080   # OpenArtifact on the backend network, or your own
+listen_addr: ":9090"
+debug: false
+
+scan:
+  all: true
+  exclude_repos: []
+  cron: "0 */6 * * *"
+  cron_enabled: true
+  on_startup: true
+  scanners: [osv, trivy, grype]
+  platforms: all
+  slot_wait: 15m
+
+retry:
+  max: 5
+  delay: 5s
+
+sbom:
+  generate: true
+  generators: [openartifact, syft]
+  push: true
+  buildkit: true   # publish buildx --sbom/--provenance attestations as OCI referrers
+
+registry:
+  host: openartifact.internal:8080   # OpenArtifact's registry on the backend network
+  insecure: true                 # plain HTTP inside the network
+
+origin:
+  sync: false
+  backoff: 30m
+
+verify:
+  signatures: true
+  import_unsigned: false
+  # Public keys mounted from ./keys, e.g.:
+  # trust_keys:
+  #   dhi.io: /keys/dhi.pub

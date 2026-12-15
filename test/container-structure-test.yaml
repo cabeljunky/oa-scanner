@@ -1,0 +1,50 @@
+# https://github.com/GoogleContainerTools/container-structure-test
+# Tests the image built from ./Containerfile.
+# Run: make cst   (or: container-structure-test test --image oa-scanner:test --config test/container-structure-test.yaml)
+schemaVersion: 2.0.0
+
+metadataTest:
+  entrypoint: ["/oa-scanner"]
+  user: "65532:65532"
+  exposedPorts: ["9090"]
+
+fileExistenceTests:
+  - name: binary present and executable
+    path: /oa-scanner
+    shouldExist: true
+    permissions: "-rwxr-xr-x"
+    uid: 0
+    gid: 0
+    isExecutableBy: other
+
+  - name: CA certificates present (needed for HTTPS to OpenArtifact)
+    path: /etc/ssl/certs/ca-certificates.crt
+    shouldExist: true
+
+  - name: temp directory present (OA_GENERATE_SBOM unpacks images there)
+    path: /tmp
+    shouldExist: true
+
+  - name: no shell in hardened runtime
+    path: /bin/sh
+    shouldExist: false
+
+  - name: no bash in hardened runtime
+    path: /bin/bash
+    shouldExist: false
+
+  - name: no package manager in hardened runtime
+    path: /usr/bin/apt-get
+    shouldExist: false
+
+  - name: no build sources shipped
+    path: /src
+    shouldExist: false
+
+commandTests:
+  # The static binary must run without libc and report unhealthy when no
+  # server is listening on the default :9090.
+  - name: healthcheck fails when server is not running
+    command: /oa-scanner
+    args: ["-healthcheck"]
+    exitCode: 1
