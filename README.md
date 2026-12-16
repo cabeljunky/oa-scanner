@@ -754,6 +754,10 @@ GitHub Actions (`.github/workflows/`):
   - **Compose images:** PostgreSQL and Traefik in `compose.yaml`. New PostgreSQL major versions are skipped: they need a data upgrade.
     The image tags are literals for this; to run other images, override them in `compose.override.yaml`.
 
+Successful CI runs on `master` publish `ghcr.io/<owner>/oa-scanner` with `latest`
+and `sha-<commit>` tags. The package is pushed using the workflow's `GITHUB_TOKEN`;
+ensure the repository's Actions settings allow it to write packages.
+
 The base images come from `dhi.io`, so the repository needs the secrets
 `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` (a Docker Hub access token with access
 to Docker Hardened Images). Add them as Actions secrets and, for
