@@ -55,6 +55,9 @@ type fakeOA struct {
 	oaAttached     []string // report ids
 
 	props map[string]map[string]string // artifact (row) id -> properties
+
+	storedScans map[string][]map[string]any // GET …/vuln/scans per repository; nil = endpoint answers 404
+	scanLists   int                         // GET …/vuln/scans requests
 }
 
 func newFakeOA(t *testing.T) *fakeOA {
@@ -203,6 +206,14 @@ func (f *fakeOA) serve(rw http.ResponseWriter, r *http.Request) {
 		}
 		f.mu.Unlock()
 		writeJSON(rw, http.StatusOK, map[string]string{"id": "scan-1", "scan_status": "scanning"})
+
+	case r.Method == http.MethodGet && strings.HasSuffix(path, "/vuln/scans") && f.storedScans != nil:
+		repo := strings.TrimSuffix(strings.TrimPrefix(path, "/api/v1/repositories/"), "/vuln/scans")
+		f.mu.Lock()
+		f.scanLists++
+		list := f.storedScans[repo]
+		f.mu.Unlock()
+		writeJSON(rw, http.StatusOK, map[string]any{"scans": list})
 
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/vuln/scanners") && f.scannerReady != nil:
 		f.mu.Lock()

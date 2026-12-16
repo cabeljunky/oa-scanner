@@ -112,6 +112,7 @@ type ScannerWorker struct {
 	scanned     sbomState     // docker repo|digest scanned in the current sweep
 	oaSBOMDone  sbomState     // listing rows OpenArtifact already generated an SBOM for this run
 	originPause sync.Map      // origin registry host -> paused until (rate limit)
+	history     scanHistory   // stored scans per repository, read by the startup sweep
 }
 
 // scannerStatus caches GET /vuln/scanners so not every scan asks the server.
@@ -165,6 +166,7 @@ type ScanJob struct {
 	ImagePath    string // docker: image path inside the repository as the registry knows it (default Name)
 	ImageMissing bool   // docker: the image could not be found in the OpenArtifact registry
 	SBOMAttached bool   // docker: an SBOM was just attached (e.g. from BuildKit); wait for its ingestion on 422
+	SkipIfFresh  bool   // startup sweep: skip when scanned after the last scheduled scan (recentlyScanned)
 }
 
 // imagePath is the image name inside the repository, as used in the registry.
@@ -371,7 +373,7 @@ func runHealthcheck(listenAddr string) {
 func (w *ScannerWorker) runScheduler(ctx context.Context) {
 	if w.cfg.ScanOnStartup {
 		w.debugf("scheduler: running startup scan")
-		w.runFullScan(ctx)
+		w.runStartupScan(ctx)
 	} else {
 		w.debugf("scheduler: startup scan disabled (OA_SCAN_ON_STARTUP=false)")
 	}
@@ -423,10 +425,31 @@ func (w *ScannerWorker) runFullScan(ctx context.Context) bool {
 	return true
 }
 
+// runStartupScan is the sweep at startup. Unlike scheduled and manual sweeps
+// it skips the artifacts OpenArtifact scanned after the last scheduled scan,
+// so a restart does not scan every image again (recentlyScanned).
+func (w *ScannerWorker) runStartupScan(ctx context.Context) bool {
+	if !w.tryStartSweep() {
+		logWarn("Startup scan requested but a sweep is already running; skipping")
+		return false
+	}
+	defer w.endSweep()
+	if !cronDisabled(w.cfg) {
+		logInfo("Startup scan: artifacts scanned after the last scheduled scan (%s) are skipped", w.cfg.ScanCron)
+	}
+	w.sweep(ctx, true)
+	return true
+}
+
 // fullSweep does the actual sweep. The caller must hold the sweep slot.
-func (w *ScannerWorker) fullSweep(ctx context.Context) {
+func (w *ScannerWorker) fullSweep(ctx context.Context) { w.sweep(ctx, false) }
+
+// sweep queues every artifact of all (or the single configured) repositories.
+// skipFresh marks the jobs of the startup sweep (ScanJob.SkipIfFresh).
+func (w *ScannerWorker) sweep(ctx context.Context, skipFresh bool) {
 	w.denied.Clear() // give previously denied repos a fresh chance (permissions may have been fixed)
 	w.scanned.reset()
+	w.history.reset()
 	w.scanners.invalidate()
 	started := time.Now()
 	w.debugf("sweep: start (mode=%s)", map[bool]string{true: "all-repos", false: "single-repo"}[w.cfg.ScanAllRepos])
@@ -436,7 +459,7 @@ func (w *ScannerWorker) fullSweep(ctx context.Context) {
 
 	if !w.cfg.ScanAllRepos {
 		logInfo("Scanning single configured repository: %s", w.cfg.TargetRepo)
-		w.enqueueRepo(ctx, w.cfg.TargetRepo)
+		w.queueRepo(ctx, w.cfg.TargetRepo, skipFresh)
 		return
 	}
 
@@ -464,7 +487,7 @@ func (w *ScannerWorker) fullSweep(ctx context.Context) {
 		}
 		w.debugf("sweep: enqueue repository %q (format=%s, type=%s)", repo.Name, repo.Format, repo.RepoType)
 
-		w.enqueueRepo(ctx, repo.Name)
+		w.queueRepo(ctx, repo.Name, skipFresh)
 		scannedCount++
 	}
 	logInfo("Completed repository discovery sweep (%d repositories queued)", scannedCount)
@@ -537,7 +560,11 @@ func (w *ScannerWorker) listRepositories(ctx context.Context) ([]Repository, err
 // one by one at debug level; the rest only show up in the summary count.
 const skipExamples = 3
 
-func (w *ScannerWorker) enqueueRepo(ctx context.Context, repo string) {
+func (w *ScannerWorker) enqueueRepo(ctx context.Context, repo string) { w.queueRepo(ctx, repo, false) }
+
+// queueRepo queues a scan of every scannable artifact of repo. skipFresh marks
+// the jobs of the startup sweep (ScanJob.SkipIfFresh).
+func (w *ScannerWorker) queueRepo(ctx context.Context, repo string, skipFresh bool) {
 	queued := 0
 	skipped := map[string]int{}
 	seen := map[string]bool{} // one scan per artifact, even when it has several files
@@ -564,6 +591,7 @@ func (w *ScannerWorker) enqueueRepo(ctx context.Context, repo string) {
 				continue
 			}
 			seen[key] = true
+			job.SkipIfFresh = skipFresh
 
 			select {
 			case w.queue <- job:
@@ -940,6 +968,12 @@ func (w *ScannerWorker) triggerScan(ctx context.Context, job ScanJob) {
 		job = resolved
 	}
 
+	// For a multi-platform image this is the index, whose scan comes last:
+	// a recent one means all its platforms were scanned too.
+	if w.recentlyScanned(ctx, job) {
+		return
+	}
+
 	if job.Ecosystem == "docker" {
 		w.scanImage(ctx, job) // expands multi-platform images
 		return
@@ -952,6 +986,9 @@ func (w *ScannerWorker) triggerScan(ctx context.Context, job ScanJob) {
 func (w *ScannerWorker) scanOne(ctx context.Context, job ScanJob) {
 	if job.Ecosystem == "docker" && !w.scanned.claim(job.Repo+"|"+job.ArtifactID) {
 		w.debugf("scan: %s (%s) already scanned in this sweep", job, job.ArtifactID)
+		return
+	}
+	if job.Platform != "" && w.recentlyScanned(ctx, job) {
 		return
 	}
 
@@ -1073,7 +1110,7 @@ func (w *ScannerWorker) requestScan(ctx context.Context, job ScanJob) (int, []by
 		if err != nil {
 			return 0, nil, 0, err
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		return resp.StatusCode, respBody, retryAfter(resp), nil
 	}
@@ -1228,7 +1265,7 @@ func (w *ScannerWorker) refreshScannerStatus(ctx context.Context, repo string) {
 		if err != nil {
 			return err
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		if resp.StatusCode != http.StatusOK {
 			return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))

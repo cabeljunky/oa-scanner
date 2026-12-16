@@ -7,7 +7,10 @@ OpenArtifact never scans on upload: scans are started through its API. oa-scanne
 does that for you:
 
 - **On a schedule** – cron expression (`OA_SCAN_CRON`, default every 6 hours; `OA_SCAN_CRON_ENABLED=false` turns it off)
-- **On startup** – one full sweep when the process starts (`OA_SCAN_ON_STARTUP`)
+- **On startup** – one full sweep when the process starts (`OA_SCAN_ON_STARTUP`).
+  Artifacts that OpenArtifact already scanned (status `completed`, same scanners)
+  after the last scheduled `OA_SCAN_CRON` run are skipped, so a restart does not
+  scan every image again. With the cron scan off, the startup sweep scans everything
 - **On request** – `POST /scan` (all repositories) or `POST /scan?repo=<name>`
 - **On upload** – `POST /webhook` receives OpenArtifact webhook events and scans the new package
 
@@ -667,7 +670,7 @@ services:
 | `OA_CONFIG` | – | YAML config file (same as `-config <path>`); its settings win over environment variables. A missing file is reported, not fatal. See [config file](#config-file-yaml) |
 | `OA_SCAN_CRON` | `0 */6 * * *` | Cron schedule for full sweeps. `off` / `disabled` also disables it |
 | `OA_SCAN_CRON_ENABLED` | `true` | `false` switches the periodic cron scan off. Startup scans, webhooks and `POST /scan` still work |
-| `OA_SCAN_ON_STARTUP` | `true` | Run a full sweep at startup |
+| `OA_SCAN_ON_STARTUP` | `true` | Run a full sweep at startup. It skips artifacts scanned after the last scheduled cron run (read from `GET …/vuln/scans`) |
 | `OA_WEBHOOK_SECRET` / `_FILE` | – | HMAC secret for `/webhook`. Unset means signatures are not checked |
 | `OA_TRIGGER_TOKEN` / `_FILE` | – | Bearer token required by `POST /scan`. Unset means the endpoint is open (a warning is logged) |
 | `OA_SCANNERS` | – | Comma-separated scanners: `osv`, `trivy`, `grype`. Empty means the server default (`osv`). See [multiple scanners](#multiple-scanners). An unknown name stops the program at startup |
@@ -728,6 +731,35 @@ the reason, and webhook and trigger decisions. Secrets are never logged, only
 
 ## Development
 
+### CI and releases
+
+GitHub Actions (`.github/workflows/`):
+
+- **`ci.yml`**: on every push to `master` and every pull request:
+  - **Validate code:** gofmt, `go mod tidy -diff`, `go mod verify`, `go vet`, staticcheck and govulncheck (`make validate` runs the same).
+  - **Unit tests:** run with the race detector and coverage.
+  - **Container:** the image is built and checked with `test/container-structure-test.yaml`.
+- **`release.yml`**: releases have a `YYYYMM-index` version, e.g. `202612-1`, `202612-2`, `202701-1`.
+  - **Start a release:** *Actions → Release → Run workflow* (or `gh workflow run release.yml`) on `master`.
+    The next index of the current month (UTC) is taken from the existing tags.
+    Pushing a tag yourself (`git tag 202612-3 && git push origin 202612-3`) also starts a release.
+  - Runs the CI checks first.
+  - Pushes `ghcr.io/<owner>/oa-scanner` for `linux/amd64` and `linux/arm64`, tagged `202612-1`, `202612` (newest of the month) and `latest`.
+  - Attaches an SBOM and provenance attestation, and signs the image keyless with cosign.
+  - Creates the git tag (when started by hand) and the GitHub release.
+- **`dependabot.yml`**: weekly update pull requests (Mondays), each checked by `ci.yml`:
+  - **Go modules:** minor and patch updates come grouped in one pull request; major updates and security fixes come separately.
+  - **GitHub Actions:** the actions the workflows use.
+  - **Base images:** `dhi.io/golang` and `dhi.io/static` in `Containerfile` and `.devcontainer/Dockerfile`.
+  - **Compose images:** PostgreSQL and Traefik in `compose.yaml`. New PostgreSQL major versions are skipped: they need a data upgrade.
+    The image tags are literals for this; to run other images, override them in `compose.override.yaml`.
+
+The base images come from `dhi.io`, so the repository needs the secrets
+`DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` (a Docker Hub access token with access
+to Docker Hardened Images). Add them as Actions secrets and, for
+Dependabot's base-image updates, also as Dependabot secrets.
+
+
 ```
 .
 ├── .devcontainer/          Dev container (DHI golang base image)
@@ -750,8 +782,11 @@ make image    # docker build -f Containerfile -t oa-scanner:test .
 make cst      # build image + run container-structure-test
 ```
 
-The images are [Docker Hardened Images](https://docs.docker.com/dhi/) and need
-`docker login dhi.io`. `make cst` needs
+The production `Containerfile` uses [Docker Hardened Images](https://docs.docker.com/dhi/)
+by default and needs `docker login dhi.io`. To use a mirror or custom repository
+prefix, set `DHI_IMAGE_PREFIX` (for example `artifact.red-home.nl/dhi-io`) in
+`.env` before running `docker compose build`. Set `OA_SCANNER_IMAGE` in `.env`
+to choose the built image's name and tag. `make cst` needs
 [container-structure-test](https://github.com/GoogleContainerTools/container-structure-test).
 
 ### Dev container

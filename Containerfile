@@ -1,10 +1,12 @@
-FROM dhi.io/golang:1.27-debian13-dev AS builder
+ARG DHI_IMAGE_PREFIX=dhi.io
+
+FROM ${DHI_IMAGE_PREFIX}/golang:1.27-debian13-dev AS builder
 
 WORKDIR /src
 
 # Copy module definition and source code (all non-test .go files; tests are
 # excluded by .dockerignore)
-COPY oa-scanner/go.mod oa-scanner/go.sum ./
+COPY oa-scanner/go.mod ./
 COPY oa-scanner/*.go ./
 
 # Generate go.sum and download verified dependencies inside the build container
@@ -21,7 +23,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
 # ------------------------------------------------------------------------------
 # Stage 2: Runtime Stage (Docker Hardened Distroless Static Image)
 # ------------------------------------------------------------------------------
-FROM dhi.io/static:20250419-debian13 AS runtime
+FROM ${DHI_IMAGE_PREFIX}/static:20250419-debian13 AS runtime
 
 # Copy the compiled binary from the builder stage
 COPY --from=builder /out/oa-scanner /oa-scanner
