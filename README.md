@@ -759,6 +759,11 @@ make pre-push    # run the pre-push checks without pushing
   commit. It never commits by itself. Skip it with `git push --no-verify` or
   `SKIP_PRE_PUSH=1 git push`.
 
+IDEs such as GoLand run hooks with a minimal `PATH`, without the folders your
+shell adds. [`.githooks/hook-env.sh`](.githooks/hook-env.sh) adds the usual
+locations of `go`, `docker` and Homebrew; when a tool is still missing, the hook
+names it. Add other folders there.
+
 ### CI and releases
 
 GitHub Actions (`.github/workflows/`):

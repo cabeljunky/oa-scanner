@@ -17,12 +17,17 @@ fi
 ROOT=$(git rev-parse --show-toplevel)
 cd "$ROOT"
 
+# PATH for hooks run from an IDE, and a check for the tools they need.
+. "$ROOT/.githooks/hook-env.sh"
+
 # The pages docs/tooling/generate.sh writes (see postprocess.py GENERATED).
 GENERATED="docs/index.md docs/_diagrams docs/nodes docs/relationships docs/flows docs/uml"
 
 if [ -z "$(git diff --cached --name-only -- docs/calm docs/tooling)" ]; then
 	exit 0
 fi
+
+require pre-commit make docker python3
 
 if [ -n "$(git diff --name-only -- docs/calm docs/tooling)" ]; then
 	echo "pre-commit: note: docs/calm or docs/tooling has unstaged changes; the docs are generated from the working tree"

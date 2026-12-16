@@ -25,6 +25,9 @@ fi
 ROOT=$(git rev-parse --show-toplevel)
 cd "$ROOT"
 
+# PATH for hooks run from an IDE, and a check for the tools they need.
+. "$ROOT/.githooks/hook-env.sh"
+
 # Git passes "<local ref> <local sha> <remote ref> <remote sha>" per ref on
 # stdin. Pushes that only delete refs (local sha all zeros) need no checks.
 # PRE_PUSH_MANUAL=1 (make pre-push) runs the checks without that input.
@@ -39,6 +42,8 @@ if [ "${PRE_PUSH_MANUAL:-0}" != 1 ]; then
 fi
 
 GENERATED="docs/index.md docs/_diagrams docs/nodes docs/relationships docs/flows docs/uml"
+
+require pre-push make go gofmt docker python3
 
 step() { printf '\n\033[1mpre-push: %s\033[0m\n' "$*"; }
 fail() {
