@@ -4,7 +4,7 @@ BUILD_CONTEXT ?= .
 GO_DIR := oa-scanner
 CST_CONFIG := test/container-structure-test.yaml
 
-.PHONY: ci validate test cover image cst
+.PHONY: validate test cover image cst
 
 # The code checks of the CI workflow (.github/workflows/ci.yml).
 validate:
