@@ -729,7 +729,32 @@ number, status and duration, pagination, skipped repositories and packages with
 the reason, and webhook and trigger decisions. Secrets are never logged, only
 `<set>` / `<unset>`.
 
+## Architecture
+
+The architecture is modelled in [FINOS CALM](https://calm.finos.org)
+([`docs/calm`](docs/calm)). The CALM CLI generates the architecture, flow
+(sequence), node and relationship diagrams from it, plus a class diagram and
+the application flow: see [`docs/`](docs/README.md). Regenerate them with
+`make docs`.
+
 ## Development
+
+### Pre-push hook
+
+`.githooks/pre-push` runs before every `git push`. Install it once per clone:
+
+```sh
+make hooks       # git config core.hooksPath .githooks
+make pre-push    # run the same checks without pushing
+```
+
+It runs `make ci` (gofmt, `go mod verify`, `go vet`, staticcheck, govulncheck,
+unit tests), `make cst` when `container-structure-test` is installed, and
+`make docs` (validate the CALM model, regenerate the [architecture docs](docs/README.md)).
+When the docs change, the hook commits them (`docs: regenerate architecture docs`)
+and stops the push. Run `git push` again to include that commit. It does not
+commit when `docs/` already had uncommitted changes. Skip the hook with
+`git push --no-verify` or `SKIP_PRE_PUSH=1 git push`.
 
 ### CI and releases
 
