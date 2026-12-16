@@ -1,2 +1,5 @@
 .env
 openartifact.env
+/oa-scanner/go.sum
+/go.work.sum
+/oa-scanner/coverage.out

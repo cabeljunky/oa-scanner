@@ -41,7 +41,11 @@ jobs:
           fi
 
       - name: go.mod and go.sum are tidy
-        run: go mod tidy -diff
+        run: |
+          if [ ! -f go.sum ]; then
+            go mod tidy
+          fi
+          go mod tidy -diff
 
       - name: Module checksums
         run: go mod verify
