@@ -782,8 +782,11 @@ make image    # docker build -f Containerfile -t oa-scanner:test .
 make cst      # build image + run container-structure-test
 ```
 
-The images are [Docker Hardened Images](https://docs.docker.com/dhi/) and need
-`docker login dhi.io`. `make cst` needs
+The production `Containerfile` uses [Docker Hardened Images](https://docs.docker.com/dhi/)
+by default and needs `docker login dhi.io`. To use a mirror or custom repository
+prefix, set `DHI_IMAGE_PREFIX` (for example `artifact.red-home.nl/dhi-io`) in
+`.env` before running `docker compose build`. Set `OA_SCANNER_IMAGE` in `.env`
+to choose the built image's name and tag. `make cst` needs
 [container-structure-test](https://github.com/GoogleContainerTools/container-structure-test).
 
 ### Dev container

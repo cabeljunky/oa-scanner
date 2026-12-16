@@ -25,6 +25,8 @@ services:
     build:
       context: .
       dockerfile: Containerfile
+      args:
+        DHI_IMAGE_PREFIX: ${DHI_IMAGE_PREFIX:-dhi.io}
     image: ${OA_SCANNER_IMAGE:-oa-scanner:local}
     restart: unless-stopped
     cap_drop:
