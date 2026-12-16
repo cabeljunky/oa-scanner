@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/cabeljunky/oa-scanner/master/docs/calm/controls/supply-chain-verification.requirement.json",
+  "title": "Supply-chain attachment verification",
+  "description": "SBOMs, signatures, attestations and VEX from an image's origin are imported only when their signature verifies against a trusted key.",
+  "type": "object",
+  "allOf": [
+    {
+      "$ref": "https://calm.finos.org/release/1.0/meta/control-requirement.json"
+    }
+  ],
+  "properties": {
+    "control-id": {
+      "const": "OAS-CTL-004"
+    },
+    "name": {
+      "const": "Supply-chain attachment verification"
+    },
+    "enabled-setting": {
+      "type": "string",
+      "description": "Setting that turns verification on"
+    },
+    "keys-setting": {
+      "type": "string",
+      "description": "Setting with the trusted keys per origin prefix"
+    },
+    "unsigned-setting": {
+      "type": "string",
+      "description": "Setting that allows unsigned attachments"
+    },
+    "formats": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "control-id",
+    "name",
+    "description",
+    "enabled-setting",
+    "keys-setting"
+  ]
+}

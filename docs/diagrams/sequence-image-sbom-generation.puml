@@ -1,0 +1,29 @@
+@startuml
+skinparam shadowing false
+skinparam defaultFontName Helvetica
+skinparam sequenceMessageAlign left
+skinparam responseMessageBelowArrow true
+skinparam ParticipantBackgroundColor #dbe9f6
+skinparam ParticipantBorderColor #1f4e79
+
+title Container image without SBOM
+
+caption A docker scan answers 422 no_sbom: the generators of OA_SBOM_GENERATORS are tried in order until the scan finds an SBOM.
+participant "Scan worker" as scan_worker
+participant "OpenArtifact REST API" as openartifact_api
+participant "SBOM generators" as sbom_generators
+participant "OpenArtifact OCI registry" as openartifact_registry
+collections "Temp volume (/tmp)" as scanner_tmp
+
+scan_worker -> openartifact_api : 1. POST vuln/scan (docker, manifest digest)
+openartifact_api --> scan_worker : 2. 422 no_sbom
+scan_worker -> sbom_generators : 3. Generate an SBOM (openartifact, then syft)
+sbom_generators -> openartifact_api : 4. openartifact: POST sbom/generate, poll GET sbom
+openartifact_api --> sbom_generators : 5. Report without components: not attached, next generator
+sbom_generators -> openartifact_registry : 6. syft: pull the image by digest
+sbom_generators -> scanner_tmp : 7. Unpack and catalog the image into CycloneDX
+sbom_generators -> openartifact_api : 8. PATCH artifacts/{id}/properties (dependencies) + sbom/generate + attach, when it fits in 4096 bytes
+sbom_generators -> openartifact_registry : 9. Else push the SBOM as an OCI referrer of the digest (OA_SBOM_PUSH)
+scan_worker -> openartifact_api : 10. POST vuln/scan again (up to 5 attempts while the SBOM is ingested)
+openartifact_api --> scan_worker : 11. 200 scan started
+@enduml

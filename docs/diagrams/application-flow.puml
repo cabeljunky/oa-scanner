@@ -1,0 +1,126 @@
+@startuml
+' Application flow of oa-scanner: how a scan is triggered and processed.
+' Follows main.go (main, runScheduler, runWorker, triggerScan, scanOne),
+' platforms.go (scanImage) and origin.go (syncOrigin).
+skinparam shadowing false
+skinparam defaultFontName Helvetica
+skinparam ActivityBackgroundColor #dbe9f6
+skinparam ActivityBorderColor #1f4e79
+skinparam ActivityDiamondBackgroundColor #fff6d5
+
+title oa-scanner: application flow
+
+|Startup|
+start
+:Load config file (OA_CONFIG) and environment;
+:Build ScannerWorker (queue of 2000 ScanJobs);
+fork
+  :Watch config file;
+  note right: a change re-executes the process
+fork again
+  :HTTP server :9090
+  /webhook, /scan, /healthz;
+fork again
+  :runScheduler;
+fork again
+  :runWorker;
+end fork
+detach
+
+|Triggers|
+start
+switch (trigger?)
+case (startup)
+  :Sweep, skip artifacts scanned
+  after the last cron run;
+case (cron OA_SCAN_CRON)
+  :Full sweep;
+case (POST /scan)
+  if (Bearer OA_TRIGGER_TOKEN ok?) then (no)
+    :401 Unauthorized;
+    stop
+  endif
+  if (sweep already running?) then (yes)
+    :409 Conflict;
+    stop
+  endif
+  :202 Accepted, sweep all or ?repo=;
+case (POST /webhook)
+  if (HMAC signature ok?) then (no)
+    :401 Unauthorized;
+    stop
+  endif
+  :202 Accepted;
+  :Queue ScanJob{repo, name, version};
+  detach
+endswitch
+:List repositories (skip group and OA_EXCLUDE_REPOS);
+repeat :For each repository: list packages (paged);
+  :One ScanJob per artifact
+  (docker: per manifest digest, skip layer blobs
+  and cosign .sig/.att/.sbom tags);
+  :Put ScanJob on the queue;
+repeat while (more repositories?)
+detach
+
+|Worker|
+start
+repeat :Take next ScanJob from queue;
+  if (repository denied earlier (401/403)?) then (yes)
+  else (no)
+    if (job resolved (ecosystem + artifact id)?) then (no)
+      :Resolve via package listing (?package_name=);
+    endif
+    if (scanned after last cron run (startup sweep)?) then (yes)
+      :Skip;
+    elseif (docker image?) then (yes)
+      :Locate image in OpenArtifact registry;
+      if (multi-platform index?) then (yes)
+        :Origin sync of the index;
+        :Publish BuildKit SBOM / provenance as OCI referrers;
+        :scanOne per selected platform (OA_PLATFORMS);
+        :Scan the index (attach merged SBOM if missing);
+      else (no)
+        :scanOne;
+      endif
+    else (package)
+      :scanOne;
+    endif
+  endif
+repeat while (context not cancelled)
+stop
+
+|scanOne|
+start
+if (docker and OA_ORIGIN_SYNC?) then (yes)
+  :Discover origin attachments
+  (cosign tags, referrers, BuildKit);
+  :Verify signatures (OA_TRUST_KEYS);
+  :Copy missing attachments, import OpenVEX;
+endif
+:POST vuln/scan;
+while (HTTP 429 and slot wait not exceeded?) is (yes)
+  :Wait for a free scan slot;
+  :POST vuln/scan;
+endwhile (no)
+if (422 no_sbom on a docker image?) then (yes)
+  if (origin SBOM was imported?) then (yes)
+    :Rescan while it is ingested;
+  endif
+  if (still 422 and OA_GENERATE_SBOM?) then (yes)
+    repeat :Next generator of OA_SBOM_GENERATORS;
+      if (openartifact) then
+        :sbom/generate, wait for report,
+        attach when it has components;
+      else (syft)
+        :Pull image, catalog with syft;
+        :Hand over via dependencies property,
+        else push SBOM as OCI referrer;
+      endif
+      :Rescan (up to 5 attempts);
+    repeat while (still 422 and generators left?)
+  endif
+endif
+:Log result (scan started / skipped / failed);
+stop
+@enduml

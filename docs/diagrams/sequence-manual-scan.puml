@@ -1,0 +1,26 @@
+@startuml
+skinparam shadowing false
+skinparam defaultFontName Helvetica
+skinparam sequenceMessageAlign left
+skinparam responseMessageBelowArrow true
+skinparam ParticipantBackgroundColor #dbe9f6
+skinparam ParticipantBorderColor #1f4e79
+
+title Scan on request (POST /scan)
+
+caption An operator starts a sweep of all repositories, or of one with ?repo=<name>.
+actor "Operator" as operator
+participant "HTTP server" as http_server
+participant "Scheduler" as scheduler
+participant "OpenArtifact REST API" as openartifact_api
+queue "Scan queue" as scan_queue
+participant "Scan worker" as scan_worker
+
+operator -> http_server : 1. POST /scan[?repo=name] with Bearer OA_TRIGGER_TOKEN
+http_server -> scheduler : 2. Claim the sweep slot (409 Conflict when a sweep runs)
+http_server --> operator : 3. 202 Accepted
+scheduler -> openartifact_api : 4. List repositories and packages
+scheduler -> scan_queue : 5. Queue the ScanJobs
+scan_worker -> scan_queue : 6. Take the next job
+scan_worker -> openartifact_api : 7. POST vuln/scan
+@enduml

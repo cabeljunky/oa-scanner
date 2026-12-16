@@ -1,0 +1,295 @@
+@startuml
+' Class diagram of the oa-scanner Go package (package main).
+' CALM models architecture, not code: this diagram is kept by hand. The
+' components in brackets are the CALM nodes in docs/calm/oa-scanner.architecture.json.
+!pragma layout smetana
+skinparam shadowing false
+skinparam defaultFontName Helvetica
+skinparam classAttributeIconSize 0
+skinparam packageStyle rectangle
+skinparam class {
+  BackgroundColor #dbe9f6
+  BorderColor #1f4e79
+}
+hide empty members
+set separator none
+skinparam nodesep 20
+skinparam ranksep 40
+
+title oa-scanner: class diagram (package main)
+
+package "main.go  [http-server, scheduler, scan-queue, scan-worker]" {
+  class Config {
+    +BaseURL : string
+    +APIToken : string
+    +ScanAllRepos : bool
+    +TargetRepo : string
+    +ExcludeRepos : map[string]bool
+    +WebhookSecret : string
+    +TriggerToken : string
+    +ListenAddr : string
+    +ScanCron : string
+    +CronEnabled : bool
+    +ScanOnStartup : bool
+    +Scanners : []string
+    +GenerateSBOM : bool
+    +SBOMGenerators : []string
+    +Registry : string
+    +Platforms : []v1.Platform
+    +OriginSync : bool
+    +Origins : map[string]string
+    +VerifySignatures : bool
+    +TrustKeys : []trustKeySource
+    ...
+  }
+
+  class ScannerWorker {
+    -cfg : Config
+    -client : *http.Client
+    -queue : chan ScanJob
+    -sweeping : atomic.Bool
+    -denied : sync.Map
+    -scanners : scannerStatus
+    -sbomGen : SBOMGenerator
+    -sbomDone, originDone, scanned, oaSBOMDone : sbomState
+    -trust : *trustStore
+    -history : scanHistory
+    --
+    +runScheduler(ctx)
+    +runWorker(ctx)
+    +handleWebhook(rw, r)
+    +handleScanTrigger(ctx) HandlerFunc
+    -sweep(ctx, skipFresh)
+    -queueRepo(ctx, repo, skipFresh)
+    -listRepositories(ctx) []Repository
+    -listPackages(ctx, repo, filter, fn)
+    -resolveJob(ctx, job) ScanJob
+    -triggerScan(ctx, job)
+    -scanOne(ctx, job)
+    -requestScan(ctx, job) (status, body, scanners)
+    -rescanAfterSBOM(ctx, job)
+    -doWithRetry(ctx, req) *http.Response
+  }
+
+  class ScanJob {
+    +Repo : string
+    +Name : string
+    +Version : string
+    +Ecosystem : string
+    +ArtifactID : string
+    +Platform : string
+    +Index : string
+    +RowID : string
+    +ImagePath : string
+    +ImageMissing : bool
+    +SBOMAttached : bool
+    +SkipIfFresh : bool
+    --
+    +resolved() bool
+    +String() string
+  }
+
+  class Repository {
+    +Name : string
+    +Format : string
+    +RepoType : string
+    +UpstreamURL : string
+  }
+
+  class PackageRow {
+    +ID : string
+    +Name : string
+    +Version : string
+    +Format : string
+    +SHA256 : string
+    +Filename : string
+  }
+
+  class WebhookPayload {
+    +Event : string
+    +Repository : string
+    +Artifact : {ID, Name, Version}
+    +Package : {ID, Name, Version}
+  }
+
+  class scannerStatus {
+    -checkedAt : time.Time
+    -ready : map[string]bool
+    +isReady(name) bool
+    +invalidate()
+  }
+}
+
+package "config.go  [config-watcher]" {
+  class configSource <<func(key) string>> {
+    +str(key, fallback) string
+    +boolean(key, fallback) bool
+    +integer(key, fallback) int
+    +duration(key, fallback) Duration
+    +secret(key) string
+  }
+  note "buildConfig(src, args) Config\nwatchConfigFile(ctx, path, ...)\n-> re-exec on change" as NConfig
+}
+
+package "fresh.go" {
+  class scanHistory {
+    -repos : map[string]map[string][]pastScan
+    +reset()
+  }
+  class pastScan {
+    -scanner : string
+    -scannedAt : time.Time
+  }
+}
+
+package "platforms.go" {
+  note "scanImage(ctx, job)\nexpandPlatforms(ctx, job) []ScanJob\nlocateImage(ctx, job) ScanJob\nscanIndex(ctx, job, subs)\nattachIndexSBOM(ctx, job, subs)" as NPlatforms
+}
+
+package "sbom.go / oasbom.go / buildkit.go / referrer.go  [sbom-generators]" {
+  interface SBOMGenerator {
+    +Generate(ctx, ref) (sbom []byte, packages int, err)
+    +Attach(ctx, imageRepo, digest, sbom) (referrer string, err)
+  }
+  class syftGenerator {
+    -registry : string
+    -insecure : bool
+    -username : string
+    -token : string
+    -platform : v1.Platform
+  }
+  class sbomState {
+    -done : map[string]bool
+    +claim(key) bool
+    +release(key)
+    +reset()
+  }
+  class sbomReport {
+    +ID : string
+    +ArtifactID : string
+    +ComponentCount : int
+    +Format : string
+  }
+  class attachResult {
+    +Subject : string
+    +ReferrerDigest : string
+    +Created : bool
+  }
+  class sbomComponent {
+    +Name : string
+    +Version : string
+    +PURL : string
+  }
+  class buildKitStatement {
+    -platformDigest : string
+    -predicateType : string
+    -raw : []byte
+    -predicate : []byte
+  }
+  class pushRecord {
+    -at : map[string]time.Time
+    +add(digest)
+    +has(digest) bool
+  }
+  class referrerBlob {
+    -data : []byte
+    -mediaType : string
+    -annotations : map[string]string
+  }
+}
+
+package "origin.go  [origin-sync]" {
+  class attachment {
+    +Kind : string
+    +PredicateType : string
+    +Source : string
+    +Tag : string
+    +Digest : string
+    +Verified : bool
+    +VerifyNote : string
+    -layers : []attLayer
+    -rawSBOM : []byte
+  }
+  class attLayer {
+    -data : []byte
+    -mediaType : string
+    -annotations : map[string]string
+  }
+  class inTotoStatement {
+    +PredicateType : string
+    +Predicate : RawMessage
+  }
+  class openVEXDoc {
+    +Statements : []{Vulnerability, Status, ...}
+  }
+  class vexStatement {
+    +ArtifactID : string
+    +VulnID : string
+    +Status : string
+    +Justification : string
+  }
+  class oaKeychain {
+    -host : string
+    -token : string
+    +Resolve(resource) Authenticator
+  }
+}
+
+package "verify.go  [signature-verifier]" {
+  class trustStore {
+    -sources : []trustKeySource
+    -client : *http.Client
+    -keys : map[string]crypto.PublicKey
+    +keysFor(ctx, origin) []PublicKey
+  }
+  class trustKeySource {
+    +Prefix : string
+    +Source : string
+  }
+  class dsseEnvelope {
+    +PayloadType : string
+    +Payload : string
+    +Signatures : []{Sig}
+  }
+}
+
+package "transport.go" {
+  class realmFixTransport <<http.RoundTripper>> {
+    -base : http.RoundTripper
+    -pinHost : string
+    +RoundTrip(req) (*http.Response, error)
+  }
+}
+
+ScannerWorker *-- Config
+ScannerWorker *-- scannerStatus
+ScannerWorker *-- "4" sbomState
+ScannerWorker *-- scanHistory
+ScannerWorker o-- SBOMGenerator
+ScannerWorker o-- trustStore
+ScannerWorker ..> ScanJob : queues / processes
+ScannerWorker ..> Repository : lists
+ScannerWorker ..> PackageRow : lists
+ScannerWorker ..> WebhookPayload : decodes
+ScannerWorker ..> attachment : syncOrigin
+ScannerWorker ..> vexStatement : importVEX
+ScannerWorker ..> sbomReport : openArtifactSBOM
+ScannerWorker ..> buildKitStatement : importBuildKit
+ScannerWorker ..> NPlatforms
+configSource ..> Config : buildConfig
+NConfig .. configSource
+Config *-- trustKeySource
+scanHistory *-- pastScan
+SBOMGenerator <|.. syftGenerator
+syftGenerator ..> realmFixTransport : registry auth
+oaKeychain ..> realmFixTransport
+syftGenerator ..> pushRecord : pushReferrer
+pushRecord ..> referrerBlob
+sbomReport ..> attachResult : attach
+sbomComponent <.. ScannerWorker : componentsFromSBOM
+attachment *-- attLayer
+attachment ..> inTotoStatement : decodeStatement
+openVEXDoc ..> vexStatement : vexStatementsFrom
+trustStore *-- trustKeySource
+trustStore ..> dsseEnvelope : verifyLayer
+@enduml
