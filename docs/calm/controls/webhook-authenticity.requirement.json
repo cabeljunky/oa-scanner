@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/cabeljunky/oa-scanner/master/docs/calm/controls/webhook-authenticity.requirement.json",
+  "title": "Webhook authenticity",
+  "description": "Webhook requests must carry a valid HMAC signature of the body; unsigned or wrongly signed requests are rejected.",
+  "type": "object",
+  "allOf": [
+    {
+      "$ref": "https://calm.finos.org/release/1.0/meta/control-requirement.json"
+    }
+  ],
+  "properties": {
+    "control-id": {
+      "const": "OAS-CTL-001"
+    },
+    "name": {
+      "const": "Webhook authenticity"
+    },
+    "algorithm": {
+      "enum": [
+        "HMAC-SHA256"
+      ]
+    },
+    "headers": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "description": "Headers that may carry the signature"
+    },
+    "secret-setting": {
+      "type": "string",
+      "description": "Setting that holds the shared secret"
+    },
+    "on-failure": {
+      "type": "integer",
+      "description": "HTTP status returned for a bad signature"
+    }
+  },
+  "required": [
+    "control-id",
+    "name",
+    "description",
+    "algorithm",
+    "headers",
+    "secret-setting"
+  ]
+}

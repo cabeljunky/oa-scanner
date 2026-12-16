@@ -729,7 +729,40 @@ number, status and duration, pagination, skipped repositories and packages with
 the reason, and webhook and trigger decisions. Secrets are never logged, only
 `<set>` / `<unset>`.
 
+## Architecture
+
+The architecture is modelled in [FINOS CALM](https://calm.finos.org)
+([`docs/calm`](docs/calm)). The CALM CLI generates the architecture, flow
+(sequence), node and relationship diagrams from it, plus a class diagram and
+the application flow: see [`docs/`](docs/README.md). Regenerate them with
+`make docs`.
+
 ## Development
+
+### Git hooks
+
+`.githooks` holds two hooks. Install them once per clone:
+
+```sh
+make hooks       # git config core.hooksPath .githooks
+make pre-push    # run the pre-push checks without pushing
+```
+
+- **pre-commit**: when a commit changes the CALM model (`docs/calm`) or the
+  docs tooling (`docs/tooling`), it runs `make docs` and adds the regenerated
+  [architecture docs](docs/README.md) to that commit. Other commits are not
+  slowed down. Skip it with `git commit --no-verify` or `SKIP_DOCS_HOOK=1`.
+- **pre-push**: runs `make ci` (gofmt, `go mod verify`, `go vet`, staticcheck,
+  govulncheck, unit tests), `make cst` when `container-structure-test` is
+  installed, and `make docs`. The push fails when the committed docs differ
+  from the regenerated ones; the regenerated pages are then left in `docs/` to
+  commit. It never commits by itself. Skip it with `git push --no-verify` or
+  `SKIP_PRE_PUSH=1 git push`.
+
+IDEs such as GoLand run hooks with a minimal `PATH`, without the folders your
+shell adds. [`.githooks/hook-env.sh`](.githooks/hook-env.sh) adds the usual
+locations of `go`, `docker` and Homebrew; when a tool is still missing, the hook
+names it. Add other folders there.
 
 ### CI and releases
 
