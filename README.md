@@ -739,22 +739,25 @@ the application flow: see [`docs/`](docs/README.md). Regenerate them with
 
 ## Development
 
-### Pre-push hook
+### Git hooks
 
-`.githooks/pre-push` runs before every `git push`. Install it once per clone:
+`.githooks` holds two hooks. Install them once per clone:
 
 ```sh
 make hooks       # git config core.hooksPath .githooks
-make pre-push    # run the same checks without pushing
+make pre-push    # run the pre-push checks without pushing
 ```
 
-It runs `make ci` (gofmt, `go mod verify`, `go vet`, staticcheck, govulncheck,
-unit tests), `make cst` when `container-structure-test` is installed, and
-`make docs` (validate the CALM model, regenerate the [architecture docs](docs/README.md)).
-When the docs change, the hook commits them (`docs: regenerate architecture docs`)
-and stops the push. Run `git push` again to include that commit. It does not
-commit when `docs/` already had uncommitted changes. Skip the hook with
-`git push --no-verify` or `SKIP_PRE_PUSH=1 git push`.
+- **pre-commit**: when a commit changes the CALM model (`docs/calm`) or the
+  docs tooling (`docs/tooling`), it runs `make docs` and adds the regenerated
+  [architecture docs](docs/README.md) to that commit. Other commits are not
+  slowed down. Skip it with `git commit --no-verify` or `SKIP_DOCS_HOOK=1`.
+- **pre-push**: runs `make ci` (gofmt, `go mod verify`, `go vet`, staticcheck,
+  govulncheck, unit tests), `make cst` when `container-structure-test` is
+  installed, and `make docs`. The push fails when the committed docs differ
+  from the regenerated ones; the regenerated pages are then left in `docs/` to
+  commit. It never commits by itself. Skip it with `git push --no-verify` or
+  `SKIP_PRE_PUSH=1 git push`.
 
 ### CI and releases
 

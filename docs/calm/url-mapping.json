@@ -1,0 +1,7 @@
+{
+  "https://raw.githubusercontent.com/cabeljunky/oa-scanner/master/docs/calm/controls/webhook-authenticity.requirement.json": "controls/webhook-authenticity.requirement.json",
+  "https://raw.githubusercontent.com/cabeljunky/oa-scanner/master/docs/calm/controls/trigger-authentication.requirement.json": "controls/trigger-authentication.requirement.json",
+  "https://raw.githubusercontent.com/cabeljunky/oa-scanner/master/docs/calm/controls/service-account-token.requirement.json": "controls/service-account-token.requirement.json",
+  "https://raw.githubusercontent.com/cabeljunky/oa-scanner/master/docs/calm/controls/supply-chain-verification.requirement.json": "controls/supply-chain-verification.requirement.json",
+  "https://raw.githubusercontent.com/cabeljunky/oa-scanner/master/docs/calm/controls/container-hardening.requirement.json": "controls/container-hardening.requirement.json"
+}

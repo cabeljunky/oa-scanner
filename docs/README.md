@@ -19,7 +19,8 @@ Mermaid templates and rendered by the same CLI.
 | [`tooling/`](tooling) | The generation tooling (below) | source |
 
 Do not edit the generated pages: change the model or the templates and run
-`make docs`. The [pre-push hook](../README.md#pre-push-hook) does that on every push.
+`make docs`. The [pre-commit hook](../README.md#git-hooks) does that when a
+commit changes the model or the tooling; the pre-push hook checks it.
 
 ## Diagrams
 

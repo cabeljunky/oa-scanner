@@ -57,10 +57,11 @@ docs:
 docs-local:
 	CALM_CLI=local ./docs/tooling/generate.sh
 
-# Git hooks in .githooks: pre-push runs all tests and regenerates the docs.
+# Git hooks in .githooks: pre-commit regenerates the docs when the CALM model
+# changes; pre-push runs all tests and checks the docs are up to date.
 hooks:
 	git config core.hooksPath .githooks
-	@echo "Git hooks installed from .githooks (pre-push)"
+	@echo "Git hooks installed from .githooks (pre-commit, pre-push)"
 
 # Run the pre-push checks without pushing.
 pre-push:

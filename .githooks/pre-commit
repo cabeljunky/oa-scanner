@@ -1,0 +1,44 @@
+#!/usr/bin/env sh
+# Git pre-commit hook: keeps the generated architecture docs in the commit.
+#
+# Only when the commit changes the CALM model (docs/calm) or the docs tooling
+# (docs/tooling), it runs `make docs` (validate the model, regenerate the
+# pages and diagrams) and adds the regenerated pages to the commit. Other
+# commits are not slowed down.
+#
+# Install:  make hooks   (git config core.hooksPath .githooks)
+# Skip:     git commit --no-verify, or SKIP_DOCS_HOOK=1 git commit
+set -eu
+
+if [ "${SKIP_DOCS_HOOK:-0}" = 1 ]; then
+	exit 0
+fi
+
+ROOT=$(git rev-parse --show-toplevel)
+cd "$ROOT"
+
+# The pages docs/tooling/generate.sh writes (see postprocess.py GENERATED).
+GENERATED="docs/index.md docs/_diagrams docs/nodes docs/relationships docs/flows docs/uml"
+
+if [ -z "$(git diff --cached --name-only -- docs/calm docs/tooling)" ]; then
+	exit 0
+fi
+
+if [ -n "$(git diff --name-only -- docs/calm docs/tooling)" ]; then
+	echo "pre-commit: note: docs/calm or docs/tooling has unstaged changes; the docs are generated from the working tree"
+fi
+
+echo "pre-commit: the CALM model or the docs tooling changed: regenerating the docs (make docs)"
+if ! make docs >/tmp/oa-scanner-docs.$$ 2>&1; then
+	cat /tmp/oa-scanner-docs.$$ >&2
+	rm -f /tmp/oa-scanner-docs.$$
+	echo "pre-commit: make docs failed; fix it, or commit anyway with: git commit --no-verify" >&2
+	exit 1
+fi
+grep -E 'Errors|CALM docs' /tmp/oa-scanner-docs.$$ || true
+rm -f /tmp/oa-scanner-docs.$$
+
+# -A also stages pages of removed nodes, relationships and flows.
+# shellcheck disable=SC2086
+git add -A -- $GENERATED
+echo "pre-commit: regenerated docs added to the commit"
