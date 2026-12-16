@@ -3,11 +3,10 @@ CONTAINERFILE ?= Containerfile
 BUILD_CONTEXT ?= .
 GO_DIR := oa-scanner
 CST_CONFIG := test/container-structure-test.yaml
-# Architecture images (docs/render.sh): PlantUML in a container.
+# Architecture docs (docs/tooling): the CALM CLI in a local image built from
+# docs/tooling/calm-cli.Containerfile: the ECR copy of the official node image
+# (not Docker Hub), Chromium and @finos/calm-cli.
 CONTAINER_ENGINE ?= docker
-PLANTUML_IMAGE ?= ghcr.io/plantuml/plantuml:1.2026.10
-# CALM CLI (docs/validate.sh) in a Node container. From the ECR mirror of the
-# official image, not Docker Hub.
 NODE_IMAGE ?= public.ecr.aws/docker/library/node:22-alpine
 CALM_CLI_VERSION ?= 1.76.0
 DOCS_ENV = CONTAINER_ENGINE=$(CONTAINER_ENGINE) NODE_IMAGE=$(NODE_IMAGE) CALM_CLI_VERSION=$(CALM_CLI_VERSION)
@@ -45,17 +44,18 @@ image:
 cst: image
 	container-structure-test test --image $(IMAGE) --config $(CST_CONFIG)
 
-# Architecture docs (see docs/README.md). calm-validate checks the CALM model
-# with the FINOS CALM CLI in a container; docs also renders docs/images with
-# PlantUML in a container. docs-local uses a local PlantUML and npx.
+# Architecture docs (see docs/README.md). calm-validate checks the CALM model;
+# docs validates it and generates the pages and diagrams in docs/ with
+# `calm docify`, in a container. docs-local uses npx and a local Chromium
+# (CALM_BROWSER).
 calm-validate:
-	$(DOCS_ENV) CALM_CLI=container ./docs/validate.sh
+	$(DOCS_ENV) CALM_CLI=container ./docs/tooling/validate.sh
 
 docs:
-	$(DOCS_ENV) CALM_CLI=container PLANTUML=container PLANTUML_IMAGE=$(PLANTUML_IMAGE) ./docs/render.sh
+	$(DOCS_ENV) CALM_CLI=container ./docs/tooling/generate.sh
 
 docs-local:
-	CALM_CLI=local PLANTUML=local ./docs/render.sh
+	CALM_CLI=local ./docs/tooling/generate.sh
 
 # Git hooks in .githooks: pre-push runs all tests and regenerates the docs.
 hooks:

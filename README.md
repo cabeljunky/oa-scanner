@@ -731,9 +731,11 @@ the reason, and webhook and trigger decisions. Secrets are never logged, only
 
 ## Architecture
 
-The architecture is modelled in [FINOS CALM](https://calm.finos.org) in
-[`docs/`](docs/README.md), with system, deployment, class, application-flow
-and sequence diagrams. Regenerate the images with `make docs`.
+The architecture is modelled in [FINOS CALM](https://calm.finos.org)
+([`docs/calm`](docs/calm)). The CALM CLI generates the architecture, flow
+(sequence), node and relationship diagrams from it, plus a class diagram and
+the application flow: see [`docs/`](docs/README.md). Regenerate them with
+`make docs`.
 
 ## Development
 

@@ -5,8 +5,8 @@
 #                          govulncheck and the unit tests (as in CI)
 #   2. make cst            container build + structure test, when
 #                          container-structure-test is installed
-#   3. make docs           validate the CALM model, regenerate docs/diagrams
-#                          and docs/images
+#   3. make docs           validate the CALM model and regenerate the CALM
+#                          pages and diagrams in docs/
 #
 # When step 3 changes docs/, the changes are committed and the push stops:
 # a pre-push hook cannot add commits to the push in progress, so run
@@ -60,8 +60,8 @@ else
 	step "Container structure test skipped (container-structure-test not installed)"
 fi
 
-step "Architecture docs: validate the CALM model and render the images (make docs)"
-make docs || fail "CALM validation or rendering failed"
+step "Architecture docs: validate the CALM model and regenerate docs/ (make docs)"
+make docs || fail "CALM validation or docs generation failed"
 
 docs_after=$(git status --porcelain -- docs)
 if [ -z "$docs_after" ]; then

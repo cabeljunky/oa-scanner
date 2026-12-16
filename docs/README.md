@@ -3,55 +3,68 @@
 The architecture of oa-scanner is modelled in [FINOS CALM](https://calm.finos.org)
 (Common Architecture Language Model, schema 1.0):
 [`calm/oa-scanner.architecture.json`](calm/oa-scanner.architecture.json).
-It is the source of the system, deployment and sequence diagrams below. The
-class diagram and the application flow are kept by hand, because CALM models
-architecture, not code.
+The CALM CLI (`calm docify`) generates the pages and diagrams in this folder
+from it. Start at **[index.md](index.md)**: the architecture and a page for
+every node, relationship and flow.
 
-| Folder | Content |
+CALM models architecture, not code, so the [class diagram](uml/class-diagram.md)
+and the [application flow](uml/application-flow.md) are kept by hand as
+Mermaid templates and rendered by the same CLI.
+
+| Path | Content | |
+|---|---|---|
+| [`calm/`](calm) | The CALM model: nodes, relationships, flows and controls; [`calm/controls/`](calm/controls) holds a requirement schema per control | source |
+| [`index.md`](index.md), [`nodes/`](nodes), [`relationships/`](relationships), [`flows/`](flows) | A page per element with its diagram as SVG in `_diagrams/` | generated |
+| [`uml/`](uml) | Class diagram and application flow | generated from `tooling/templates/uml` |
+| [`tooling/`](tooling) | The generation tooling (below) | source |
+
+Do not edit the generated pages: change the model or the templates and run
+`make docs`. The [pre-push hook](../README.md#pre-push-hook) does that on every push.
+
+## Diagrams
+
+### Architecture
+
+All nodes, nested by `composed-of` and `deployed-in`, with their relationships.
+`calm docify` draws a node inside one `deployed-in` container only, so
+OpenArtifact appears in the database network alone although it is on all three
+networks ([deployment relationships](relationships/frontend-network-deployment.md)).
+
+![CALM architecture](_diagrams/index-1.svg)
+
+### Flows
+
+| Flow | Sequence diagram |
 |---|---|
-| [`calm/`](calm) | The CALM architecture: nodes, relationships, flows and controls |
-| [`calm/controls/`](calm/controls) | One control-requirement JSON schema per control; each control's `config` is validated against it |
-| [`diagrams/`](diagrams) | PlantUML sources. `system-*`, `deployment` and `sequence-*` are generated from the CALM model; `class-diagram` and `application-flow` are hand-written |
-| [`images/`](images) | Rendered SVG and PNG images |
-| [`tools/`](tools) | `check_calm.py` (model checks) and `calm2plantuml.py` (CALM → PlantUML) |
-| `validate.sh`, `render.sh` | Validate the model; validate and render the images |
+| [Scan on upload (webhook)](flows/flow-webhook-scan.md) | ![](flows/_diagrams/flow-webhook-scan-1.svg) |
+| [Scheduled and startup sweep](flows/flow-scheduled-sweep.md) | ![](flows/_diagrams/flow-scheduled-sweep-1.svg) |
+| [Scan on request (POST /scan)](flows/flow-manual-scan.md) | ![](flows/_diagrams/flow-manual-scan-1.svg) |
+| [Container image without SBOM](flows/flow-image-sbom-generation.md) | ![](flows/_diagrams/flow-image-sbom-generation-1.svg) |
+| [Origin sync of a container image](flows/flow-origin-sync.md) | ![](flows/_diagrams/flow-origin-sync-1.svg) |
 
-## Regenerating the images
+### Main components
 
-```sh
-make calm-validate   # validate the CALM model only
-make docs            # validate, then render the images (both in containers)
-make docs-local      # the same with a local npx and PlantUML
-```
+| oa-scanner | Scan worker | Origin sync |
+|---|---|---|
+| ![](nodes/_diagrams/oa-scanner-1.svg) | ![](nodes/_diagrams/scan-worker-1.svg) | ![](nodes/_diagrams/origin-sync-1.svg) |
 
-**Validation** (`validate.sh`) runs `tools/check_calm.py` and then the
-[FINOS CALM CLI](https://www.npmjs.com/package/@finos/calm-cli)
-(`calm validate --strict`, version `CALM_CLI_VERSION`) in a Node container
-(`NODE_IMAGE`). The CLI checks the model against the CALM 1.0 schemas and every
-control `config` against its requirement schema. The `requirement-url`s point to
-`calm/controls/*.requirement.json` on GitHub; `calm/url-mapping.json` maps them
-to the local files, so a change is validated before it is pushed. Warnings fail
-the run.
+### Class diagram
 
-**Rendering** (`render.sh`) regenerates the CALM-derived PlantUML sources and
-renders every diagram to `images/` (SVG and PNG) with PlantUML in the
-`ghcr.io/plantuml/plantuml` container, without network access.
+The Go types, grouped by source file ([page](uml/class-diagram.md)).
 
-Both containers run as your own user with `docs/` mounted. Override the images
-or the engine with e.g. `make docs CONTAINER_ENGINE=podman NODE_IMAGE=...`. The
-images come from ghcr.io and public.ecr.aws (the ECR copy of Docker's official
-`node` image), not from Docker Hub.
+![Class diagram](uml/_diagrams/class-diagram-1.svg)
 
-`make docs-local` uses `npx` and `plantuml` from the PATH (`brew install plantuml`) or
-`PLANTUML_JAR=/path/to/plantuml.jar` with Java. Graphviz is not needed: the
-diagrams use the Smetana layout.
+### Application flow
 
-After a change to the code, update the CALM model (or the hand-written
-diagrams) and run `make docs`. Do not edit the generated `.puml` files.
+Startup and triggers, the worker and `scanOne` ([page](uml/application-flow.md)).
+
+| Startup and triggers | Worker | scanOne |
+|---|---|---|
+| ![](uml/_diagrams/application-flow-1.svg) | ![](uml/_diagrams/application-flow-2.svg) | ![](uml/_diagrams/application-flow-3.svg) |
 
 ## The CALM model
 
-**Nodes**
+**Nodes** (a page each in [`nodes/`](nodes); relationships in [`relationships/`](relationships))
 
 | Node | Type | What it is |
 |---|---|---|
@@ -66,67 +79,42 @@ diagrams) and run `make docs`. Do not edit the generated `.puml` files.
 | `frontend-network`, `backend-network`, `database-network` | network | The compose networks (`deployed-in`) |
 
 **Flows**: `flow-webhook-scan`, `flow-scheduled-sweep`, `flow-manual-scan`,
-`flow-image-sbom-generation`, `flow-origin-sync`. Each becomes a sequence diagram.
+`flow-image-sbom-generation`, `flow-origin-sync`. Each has a page with its sequence diagram in [`flows/`](flows).
 
 **Controls**: `webhook-authenticity` (HMAC-SHA256), `trigger-authentication`
 (bearer token), `service-account-token`, `supply-chain-verification`
 (signature verification of origin attachments) and `container-hardening`.
 
-## System diagrams
+## Generating
 
-### System context
+```sh
+make calm-validate   # validate the CALM model
+make docs            # validate and regenerate the pages and diagrams (container)
+make docs-local      # the same with npx and a local Chromium
+```
 
-The systems and actors around oa-scanner (components collapsed into their system).
+The tooling is in [`tooling/`](tooling):
 
-![System context](images/system-context.svg)
+| File | What it does |
+|---|---|
+| `generate.sh` | `validate.sh`, then `calm docify --export-diagrams svg` with the default templates and with `templates/`, then `postprocess.py` |
+| `validate.sh` | `check_calm.py`, then `calm validate --strict` |
+| `check_calm.py` | References and enums of the model (standard library only) |
+| `postprocess.py` | Moves the docify output into `docs/`, removes pages of deleted elements, fixes the model paths in the front matter and makes the SVGs reproducible |
+| `calm-cli.sh`, `calm-cli.Containerfile` | Runs the CALM CLI in a local image (`oa-scanner-calm-cli:<version>`): the ECR copy of Docker's `node` image (`NODE_IMAGE`), Alpine's Chromium and `@finos/calm-cli` (`CALM_CLI_VERSION`), built on first use |
+| `templates/uml/` | Mermaid templates of the class diagram and the application flow |
 
-### System and components
+**Validation** checks the model against the CALM 1.0 schemas and every control
+`config` against its requirement schema. The `requirement-url`s point to
+`calm/controls/*.requirement.json` on GitHub; `calm/url-mapping.json` maps them
+to the local files, so a change is validated before it is pushed. Warnings fail
+the run.
 
-Every CALM node, nested by `composed-of`, with all `connects` and `interacts` relationships.
+**Diagrams**: docify renders each page's Mermaid diagram to an SVG in Chromium.
+Mermaid gives every SVG a random id; `postprocess.py` replaces it with one based
+on the file name, so an unchanged model gives identical files.
 
-![System and components](images/system-components.svg)
-
-### Deployment
-
-The containers of `compose.yaml` and the networks they are `deployed-in`.
-
-![Deployment](images/deployment.svg)
-
-## Class diagram
-
-The types of the Go package (`oa-scanner/*.go`), grouped by source file. The
-CALM component each file implements is shown in brackets.
-
-![Class diagram](images/class-diagram.svg)
-
-## Application flow
-
-From startup through the four triggers (startup, cron, `POST /scan`,
-`POST /webhook`) to the worker and `scanOne` with its SBOM fallbacks.
-
-![Application flow](images/application-flow.svg)
-
-## Sequence diagrams
-
-One per CALM flow. The numbers are the flow's `sequence-number`s; dashed arrows
-are transitions with `direction: destination-to-source` (responses).
-
-### Scan on upload (webhook)
-
-![Scan on upload](images/sequence-webhook-scan.svg)
-
-### Scheduled and startup sweep
-
-![Scheduled and startup sweep](images/sequence-scheduled-sweep.svg)
-
-### Scan on request (POST /scan)
-
-![Scan on request](images/sequence-manual-scan.svg)
-
-### Container image without SBOM
-
-![Container image without SBOM](images/sequence-image-sbom-generation.svg)
-
-### Origin sync of a container image
-
-![Origin sync](images/sequence-origin-sync.svg)
+The container runs as your own user with `docs/` mounted. Override the engine
+or the base image with e.g. `make docs CONTAINER_ENGINE=podman NODE_IMAGE=...`.
+It does not use Docker Hub. `make docs-local` needs `npx` and a Chromium-based
+browser (`CALM_BROWSER=/path` if docify does not find it).
