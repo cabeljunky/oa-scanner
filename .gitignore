@@ -3,5 +3,3 @@ openartifact.env
 /oa-scanner/go.sum
 /go.work.sum
 /oa-scanner/coverage.out
-# Temporary output of docs/tooling/generate.sh
-/docs/tooling/.build
