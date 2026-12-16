@@ -740,19 +740,23 @@ GitHub Actions (`.github/workflows/`):
   - **Unit tests:** run with the race detector and coverage.
   - **Container:** the image is built and checked with `test/container-structure-test.yaml`.
 - **`release.yml`**: releases have a `YYYYMM-index` version, e.g. `202612-1`, `202612-2`, `202701-1`.
-  - **Start a release:** *Actions → Release → Run workflow* (or `gh workflow run release.yml`) on `master`.
+  - A successful push to `master` (including a merged PR) automatically starts a release.
     The next index of the current month (UTC) is taken from the existing tags.
+  - **Start a release manually:** *Actions → Release → Run workflow* (or `gh workflow run release.yml`) on `master`.
     Pushing a tag yourself (`git tag 202612-3 && git push origin 202612-3`) also starts a release.
   - Runs the CI checks first.
-  - Pushes `ghcr.io/<owner>/oa-scanner` for `linux/amd64` and `linux/arm64`, tagged `202612-1`, `202612` (newest of the month) and `latest`.
+  - Pushes `ghcr.io/<owner>/oa-scanner` for `linux/amd64` and `linux/arm64`, tagged with the release version (e.g. `202612-1`), `YYYYMM` (newest of the month), `latest` and the commit SHA.
   - Attaches an SBOM and provenance attestation, and signs the image keyless with cosign.
-  - Creates the git tag (when started by hand) and the GitHub release.
+  - Creates the matching git tag and GitHub release.
 - **`dependabot.yml`**: weekly update pull requests (Mondays), each checked by `ci.yml`:
   - **Go modules:** minor and patch updates come grouped in one pull request; major updates and security fixes come separately.
   - **GitHub Actions:** the actions the workflows use.
   - **Base images:** `dhi.io/golang` and `dhi.io/static` in `Containerfile` and `.devcontainer/Dockerfile`.
   - **Compose images:** PostgreSQL and Traefik in `compose.yaml`. New PostgreSQL major versions are skipped: they need a data upgrade.
     The image tags are literals for this; to run other images, override them in `compose.override.yaml`.
+
+The image package is pushed using the workflow's `GITHUB_TOKEN`; ensure the
+repository's Actions settings allow it to write packages.
 
 The base images come from `dhi.io`, so the repository needs the secrets
 `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` (a Docker Hub access token with access
