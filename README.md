@@ -746,7 +746,8 @@ GitHub Actions (`.github/workflows/`):
     Pushing a tag yourself (`git tag 202612-3 && git push origin 202612-3`) also starts a release.
   - Runs the CI checks first.
   - Pushes `ghcr.io/<owner>/oa-scanner` for `linux/amd64` and `linux/arm64`, tagged with the release version (e.g. `202612-1`), `YYYYMM` (newest of the month), `latest` and the commit SHA.
-  - Attaches an SBOM and provenance attestation, and signs the image keyless with cosign.
+  - BuildKit generates per-platform SBOM and SLSA provenance attestations during the image build. Trivy produces an OpenVEX report from vulnerability findings; it marks detected package vulnerabilities as `affected` and does not assess code reachability.
+  - Keylessly signs the multi-platform image tags and OpenVEX attestation with cosign. The VEX report is attached to the GitHub release; the image signature covers the index containing BuildKit's SBOM and provenance attestations.
   - Creates the matching git tag and GitHub release.
 - **`dependabot.yml`**: weekly update pull requests (Mondays), each checked by `ci.yml`:
   - **Go modules:** minor and patch updates come grouped in one pull request; major updates and security fixes come separately.
