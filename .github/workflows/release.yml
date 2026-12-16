@@ -10,8 +10,8 @@
 #   - or push a tag yourself: git tag 202612-1 && git push origin 202612-1
 #
 # The image goes to ghcr.io/<owner>/oa-scanner for linux/amd64 and linux/arm64,
-# tagged <version>, <YYYYMM> (newest of the month) and latest, with an SBOM and
-# provenance attestation, signed keyless with cosign.
+# tagged <version>, <YYYYMM> (newest of the month) and latest. It includes
+# signed SBOM, VEX and provenance attestations.
 name: Release
 
 on:
@@ -132,7 +132,7 @@ jobs:
 
       - uses: sigstore/cosign-installer@v3
 
-      - name: Sign image (keyless)
+      - name: Sign multi-platform image tags (keyless)
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
           TAGS: ${{ steps.meta.outputs.tags }}
@@ -140,6 +140,97 @@ jobs:
           images=""
           for tag in $TAGS; do images="$images ${tag}@${DIGEST}"; done
           cosign sign --yes $images
+
+      - name: Scan each platform for VEX findings
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/trivy-cache"
+          for arch in amd64 arm64; do
+            docker run --rm \
+              -v "$HOME/.docker/config.json:/root/.docker/config.json:ro" \
+              -v "$GITHUB_WORKSPACE:/work" \
+              -v "$RUNNER_TEMP/trivy-cache:/trivy-cache" \
+              aquasec/trivy:0.77.0 image \
+              --cache-dir /trivy-cache \
+              --image-src remote \
+              --platform "linux/$arch" \
+              --scanners vuln \
+              --format json \
+              --output "/work/trivy-linux-${arch}.json" \
+              "$IMAGE@$DIGEST"
+          done
+
+      - name: Create OpenVEX report
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          VERSION: ${{ env.VERSION }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from datetime import datetime, timezone
+          from urllib.parse import quote
+
+          image = os.environ["IMAGE"]
+          version = os.environ["VERSION"]
+          repository = os.environ["GITHUB_REPOSITORY"]
+          timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+          findings = {}
+
+          for arch in ("amd64", "arm64"):
+              with open(f"trivy-linux-{arch}.json", encoding="utf-8") as report_file:
+                  report = json.load(report_file)
+              for result in report.get("Results") or []:
+                  for vulnerability in result.get("Vulnerabilities") or []:
+                      vuln_id = vulnerability.get("VulnerabilityID")
+                      if not vuln_id:
+                          continue
+                      key = (arch, vuln_id)
+                      packages = findings.setdefault(key, set())
+                      package = vulnerability.get("PkgName", "unknown package")
+                      installed = vulnerability.get("InstalledVersion", "unknown version")
+                      packages.add(f"{package}@{installed}")
+
+          statements = []
+          repo_purl = quote(image, safe="")
+          for (arch, vuln_id), packages in sorted(findings.items()):
+              product = f"pkg:oci/oa-scanner@{version}?arch={arch}&os=linux&repository_url={repo_purl}"
+              statements.append({
+                  "vulnerability": {"name": vuln_id},
+                  "products": [{"@id": product}],
+                  "status": "affected",
+                  "action_statement": "Update the affected package to a fixed version when available.",
+                  "status_notes": (
+                      "Trivy detected vulnerable package(s): "
+                      + ", ".join(sorted(packages))
+                      + ". This automated report does not assess code reachability."
+                  ),
+              })
+
+          vex = {
+              "@context": "https://openvex.dev/ns/v0.2.0",
+              "@id": f"https://github.com/{repository}/releases/download/{version}/vex.json",
+              "author": f"https://github.com/{repository}",
+              "role": "Document Creator",
+              "timestamp": timestamp,
+              "version": 1,
+              "tooling": "Trivy 0.77.0",
+              "statements": statements,
+          }
+          with open("vex.json", "w", encoding="utf-8") as vex_file:
+              json.dump(vex, vex_file, indent=2)
+              vex_file.write("\n")
+          PY
+
+      - name: Sign OpenVEX attestation (keyless)
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          cosign attest --yes --type openvex --predicate vex.json "$IMAGE@$DIGEST"
 
       - name: Install container-structure-test
         run: |
@@ -168,12 +259,24 @@ jobs:
           IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           DIGEST: ${{ steps.build.outputs.digest }}
         run: |
-          gh release create "$VERSION" --title "$VERSION" --generate-notes --verify-tag \
+          gh release create "$VERSION" vex.json \
+            --title "$VERSION" --generate-notes --verify-tag \
             --notes "Container image: \`${IMAGE}:${VERSION}\` (\`${DIGEST}\`)
+
+          BuildKit's per-platform SBOM and provenance attestations are included
+          in the signed image index. The OpenVEX report is attached and signed
+          as an attestation for the image digest.
 
           Verify the signature:
           \`\`\`
           cosign verify ${IMAGE}@${DIGEST} \\
+            --certificate-identity-regexp 'https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@.*' \\
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+          \`\`\`
+
+          Verify the OpenVEX attestation:
+          \`\`\`
+          cosign verify-attestation --type openvex ${IMAGE}@${DIGEST} \\
             --certificate-identity-regexp 'https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@.*' \\
             --certificate-oidc-issuer https://token.actions.githubusercontent.com
           \`\`\`"
