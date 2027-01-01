@@ -58,6 +58,7 @@ type Config struct {
 	SBOMGenerators       []string      // OA_SBOM_GENERATORS: order of SBOM generators (openartifact, syft)
 	ScanSlotWait         time.Duration // OA_SCAN_SLOT_WAIT: how long to wait for a free scan slot on HTTP 429
 	SBOMPush             bool          // OA_SBOM_PUSH: push SBOMs as OCI referrers when OpenArtifact's SBOM function can't take them
+	ProxySBOMRepo        string        // OA_PROXY_SBOM_REPO: hosted docker repo for the SBOMs and scans of proxied images when OpenArtifact has no SBOM upload
 	BuildKitAttestations bool          // OA_SBOM_BUILDKIT: publish BuildKit SBOM/provenance attestations as OCI referrers
 	ScanSlotPoll         time.Duration // interval between scan attempts while waiting for a slot
 	Platforms            []v1.Platform // OA_PLATFORMS: platforms of multi-platform images to scan; nil = all
@@ -109,6 +110,7 @@ type ScannerWorker struct {
 
 	sbomGen       SBOMGenerator // nil unless OA_GENERATE_SBOM=true
 	sbomDone      sbomState     // manifest digests that already got an SBOM this run
+	sbomUpload    uploadSupport // whether OpenArtifact can store an uploaded SBOM
 	originDone    sbomState     // repo|digest pairs already synced from their origin this run
 	repoInfo      sync.Map      // repository name -> Repository (type, upstream_url)
 	trust         *trustStore   // trusted keys for origin signature verification
@@ -173,6 +175,8 @@ type ScanJob struct {
 	RowID        string // package listing row id (used by OpenArtifact's SBOM generator)
 	ImagePath    string // docker: image path inside the repository as the registry knows it (default Name)
 	ImageMissing bool   // docker: the image could not be found in the OpenArtifact registry
+	UploadSBOM   bool   // docker, proxy repository: the SBOM is uploaded to OpenArtifact
+	StoreRepo    string // docker, proxy repository: hosted repository that gets the SBOM and the scan instead
 	SBOMAttached bool   // docker: an SBOM was just attached (e.g. from BuildKit); wait for its ingestion on 422
 	Cached       bool   // a cached file of a proxy repository; Name and Version come from its path
 	Branch       string // apk: Alpine branch of the package, e.g. v3.20; its advisories are per release
@@ -470,6 +474,7 @@ func (w *ScannerWorker) sweep(ctx context.Context, skipFresh bool) {
 	w.noChartConfig.Store(false) // OpenArtifact may have been upgraded
 	w.denied.Clear()             // give previously denied repos a fresh chance (permissions may have been fixed)
 	w.scanned.reset()
+	w.sbomUpload.reset()
 	w.history.reset()
 	w.scanners.invalidate()
 	started := time.Now()
@@ -491,6 +496,7 @@ func (w *ScannerWorker) sweep(ctx context.Context, skipFresh bool) {
 	}
 
 	scannedCount := 0
+	types := map[string]int{}
 	for _, repo := range repos {
 		if repo.RepoType != "" {
 			w.repoInfo.Store(repo.Name, repo)
@@ -510,8 +516,9 @@ func (w *ScannerWorker) sweep(ctx context.Context, skipFresh bool) {
 
 		w.queueRepo(ctx, repo.Name, skipFresh)
 		scannedCount++
+		types[strings.ToLower(repo.RepoType)]++
 	}
-	logInfo("Completed repository discovery sweep (%d repositories queued)", scannedCount)
+	logInfo("Completed repository discovery sweep (%d repositories queued: %d hosted, %d proxy)", scannedCount, scannedCount-types["proxy"], types["proxy"])
 }
 
 func (w *ScannerWorker) listRepositories(ctx context.Context) ([]Repository, error) {
@@ -987,6 +994,7 @@ func (w *ScannerWorker) handleScanTrigger(appCtx context.Context) http.HandlerFu
 			} else {
 				w.denied.Delete(repo)
 				w.scanned.reset()
+				w.sbomUpload.reset()
 				w.enqueueRepo(appCtx, repo)
 			}
 		}()
@@ -1043,6 +1051,10 @@ func (w *ScannerWorker) triggerScan(ctx context.Context, job ScanJob) {
 	if job.Chart {
 		w.scanChart(ctx, job)
 		return
+	}
+
+	if job.Ecosystem == "docker" {
+		job = w.withSBOMStore(ctx, job)
 	}
 
 	// For a multi-platform image this is the index, whose scan comes last:
@@ -1104,7 +1116,8 @@ func (w *ScannerWorker) scanOne(ctx context.Context, job ScanJob) {
 				var attached bool
 				switch gen {
 				case "openartifact":
-					attached = w.openArtifactSBOM(ctx, job)
+					// It can only attach an SBOM to an image in a hosted repository.
+					attached = !job.proxySBOM() && w.openArtifactSBOM(ctx, job)
 				case "syft":
 					attached = w.syftSBOM(ctx, job)
 				}
@@ -1128,7 +1141,9 @@ func (w *ScannerWorker) scanOne(ctx context.Context, job ScanJob) {
 }
 
 // rescanAfterSBOM requests the scan again while OpenArtifact ingests a newly
-// pushed SBOM (it answers 422 no_sbom until then).
+// pushed SBOM (it answers 422 no_sbom until then). OpenArtifact starts a scan
+// of its own when an SBOM arrives and answers 409 while that runs: the scan with
+// the configured scanners follows it.
 func (w *ScannerWorker) rescanAfterSBOM(ctx context.Context, job ScanJob) (int, []byte, []string, error) {
 	var (
 		status   int
@@ -1136,16 +1151,22 @@ func (w *ScannerWorker) rescanAfterSBOM(ctx context.Context, job ScanJob) (int, 
 		scanners []string
 		err      error
 	)
-	for attempt := 1; attempt <= w.cfg.SBOMScanRetries; attempt++ {
+	busyUntil := time.Now().Add(scanRunLimit)
+	for attempt := 1; attempt <= w.cfg.SBOMScanRetries; {
 		status, body, scanners, err = w.requestScan(ctx, job)
 		if err != nil {
 			logError("Scan trigger failed for %s after attaching SBOM: %v", job, err)
 			return 0, nil, nil, err
 		}
-		if status != http.StatusUnprocessableEntity {
-			break
+		switch {
+		case status == http.StatusConflict && time.Now().Before(busyUntil):
+			w.debugf("scan: %s is being scanned by OpenArtifact itself, waiting %s", job, w.cfg.SBOMScanDelay)
+		case status == http.StatusUnprocessableEntity:
+			w.debugf("scan: %s SBOM not ingested yet (attempt %d/%d), waiting %s", job, attempt, w.cfg.SBOMScanRetries, w.cfg.SBOMScanDelay)
+			attempt++
+		default:
+			return status, body, scanners, nil
 		}
-		w.debugf("scan: %s SBOM not ingested yet (attempt %d/%d), waiting %s", job, attempt, w.cfg.SBOMScanRetries, w.cfg.SBOMScanDelay)
 		select {
 		case <-ctx.Done():
 			return 0, nil, nil, ctx.Err()
@@ -1177,7 +1198,7 @@ func (w *ScannerWorker) requestScan(ctx context.Context, job ScanJob) (int, []by
 		return 0, nil, nil, fmt.Errorf("encode scan payload: %w", err)
 	}
 
-	reqURL := fmt.Sprintf("%s/api/v1/repositories/%s/vuln/scan", w.cfg.BaseURL, url.PathEscape(job.Repo))
+	reqURL := fmt.Sprintf("%s/api/v1/repositories/%s/vuln/scan", w.cfg.BaseURL, url.PathEscape(job.scanRepo()))
 	w.debugf("scan: request body %s", body)
 
 	send := func() (int, []byte, time.Duration, error) {
@@ -1235,10 +1256,10 @@ func (w *ScannerWorker) reportScan(job ScanJob, status int, respBody []byte, sca
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		w.markDenied(job, status, respBody)
 	case status == http.StatusUnprocessableEntity:
-		if info, ok := w.repoInfo.Load(job.Repo); ok && strings.EqualFold(info.(Repository).RepoType, "proxy") {
-			// Proxy images can never get an SBOM in OpenArtifact; say it once per repository.
+		if info, ok := w.repoInfo.Load(job.Repo); ok && strings.EqualFold(info.(Repository).RepoType, "proxy") && !job.proxySBOM() {
+			// Nothing can be pushed to a proxy; say it once per repository.
 			if w.warnOnce("noscan|" + job.Repo) {
-				logWarn("Images in proxy repository %q without an SBOM cannot be scanned by OpenArtifact (%s). Further images of this repository are logged at debug level", job.Repo, strings.TrimSpace(string(respBody)))
+				logWarn("Images in proxy repository %q have no SBOM and are not scanned: %s. Further images of this repository are logged at debug level", job.Repo, w.whyNoProxySBOM())
 			}
 			w.debugf("scan: skipped %s -> HTTP 422 (proxy repository, no SBOM)", job)
 			return
@@ -1262,7 +1283,11 @@ func (w *ScannerWorker) reportScan(job ScanJob, status int, respBody []byte, sca
 		if len(scanners) > 0 {
 			used = strings.Join(scanners, ",")
 		}
-		logInfo("Scan started for %s -> HTTP %d (scan id %s, status %s, scanners %s)", job, status, orDash(result.ID), orDash(result.ScanStatus), used)
+		where := ""
+		if job.StoreRepo != "" {
+			where = ", stored in repository " + job.StoreRepo
+		}
+		logInfo("Scan started for %s -> HTTP %d (scan id %s, status %s, scanners %s%s)", job, status, orDash(result.ID), orDash(result.ScanStatus), used, where)
 	}
 }
 
@@ -1609,7 +1634,7 @@ func (w *ScannerWorker) logConfig() {
 	w.debugf("config: OA_PLATFORMS=%s", platformsString(w.cfg.Platforms))
 	w.debugf("config: OA_GENERATE_SBOM=%v OA_REGISTRY=%s OA_REGISTRY_INSECURE=%v", w.cfg.GenerateSBOM, w.cfg.Registry, w.cfg.RegistryInsecure)
 	w.debugf("config: OA_SCAN_LICENSES=%v OA_SCAN_CHART_IMAGES=%v OA_SCAN_CHART_CONFIG=%v", w.cfg.ScanLicenses, w.cfg.ScanChartImages, w.cfg.ScanChartConfig)
-	w.debugf("config: OA_SBOM_GENERATORS=%s OA_SBOM_PUSH=%v OA_SBOM_BUILDKIT=%v OA_SCAN_SLOT_WAIT=%s", strings.Join(w.cfg.SBOMGenerators, ","), w.cfg.SBOMPush, w.cfg.BuildKitAttestations, w.cfg.ScanSlotWait)
+	w.debugf("config: OA_SBOM_GENERATORS=%s OA_SBOM_PUSH=%v OA_SBOM_BUILDKIT=%v OA_PROXY_SBOM_REPO=%q OA_SCAN_SLOT_WAIT=%s", strings.Join(w.cfg.SBOMGenerators, ","), w.cfg.SBOMPush, w.cfg.BuildKitAttestations, w.cfg.ProxySBOMRepo, w.cfg.ScanSlotWait)
 	w.debugf("config: OA_ORIGIN_SYNC=%v OA_ORIGINS=%v OA_ORIGIN_BACKOFF=%s", w.cfg.OriginSync, w.cfg.Origins, w.cfg.OriginBackoff)
 	w.debugf("config: OA_VERIFY_SIGNATURES=%v OA_IMPORT_UNSIGNED=%v OA_TRUST_KEYS=%v", w.cfg.VerifySignatures, w.cfg.ImportUnsigned, w.cfg.TrustKeys)
 	w.debugf("config: OA_RETRY_MAX=%d OA_RETRY_DELAY=%s LISTEN_ADDR=%s", w.cfg.RetryMax, w.cfg.RetryDelay, w.cfg.ListenAddr)

@@ -64,7 +64,7 @@ func (w *ScannerWorker) recentlyScanned(ctx context.Context, job ScanJob) bool {
 	}
 
 	var last time.Time
-	for _, s := range w.pastScans(ctx, job.Repo, kind)[job.ArtifactID] {
+	for _, s := range w.pastScans(ctx, job.scanRepo(), kind)[job.ArtifactID] {
 		if (want == "" || s.scanner == want) && s.scannedAt.After(last) {
 			last = s.scannedAt
 		}

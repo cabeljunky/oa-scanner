@@ -63,7 +63,7 @@ func TestSBOM_RepoTypeLookedUpOnceAndCached(t *testing.T) {
 	}
 }
 
-func TestSBOM_ProxyRepositoryIsSkipped(t *testing.T) {
+func TestSBOM_ProxyRepositoryWithoutStoreIsSkipped(t *testing.T) {
 	buf := testutil.CaptureLog(t)
 	w, oa, gen := sbomWorker(t, "proxy")
 	w.triggerScan(context.Background(), imageJob)
@@ -71,7 +71,7 @@ func TestSBOM_ProxyRepositoryIsSkipped(t *testing.T) {
 	if len(gen.generated) != 0 || oa.scanCount() != 0 {
 		t.Errorf("generated=%v scans=%d", gen.generated, oa.scanCount())
 	}
-	if !strings.Contains(buf.String(), `only ingests SBOMs pushed to hosted docker repositories ("your-software-repo" is proxy)`) {
+	if !strings.Contains(buf.String(), `Images in proxy repository "your-software-repo" have no SBOM and are not scanned: this OpenArtifact version has no SBOM upload; upgrade it, or set OA_PROXY_SBOM_REPO`) {
 		t.Errorf("missing proxy warning\n%s", buf.String())
 	}
 }
@@ -310,10 +310,10 @@ func TestProxyNoSBOM_WarnsOncePerRepository(t *testing.T) {
 		w.triggerScan(context.Background(), ScanJob{Repo: "dhi-io", Name: "debian-base", Version: "sha256:" + d, Ecosystem: "docker", ArtifactID: "sha256:" + d})
 	}
 	out := buf.String()
-	if n := strings.Count(out, "[WARN]"); n != 2 {
-		t.Errorf("want 2 warnings (one SBOM, one scan) for the whole repository, got %d\n%s", n, out)
+	if n := strings.Count(out, "[WARN]"); n != 1 {
+		t.Errorf("want 1 warning for the whole repository, got %d\n%s", n, out)
 	}
-	if !strings.Contains(out, `Images in proxy repository "dhi-io" without an SBOM cannot be scanned`) {
+	if !strings.Contains(out, `Images in proxy repository "dhi-io" have no SBOM and are not scanned`) {
 		t.Errorf("missing proxy scan warning\n%s", out)
 	}
 }

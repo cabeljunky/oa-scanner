@@ -42,6 +42,7 @@ type fakeOA struct {
 	noSBOMCount  map[string]int    // docker digests that answer 422 no_sbom this many times
 	repoTypes    map[string]string // GET /api/v1/repository/{name}
 	repoUpstream map[string]string // upstream_url per repository
+	repoFormats  map[string]string // format per repository
 	vex          map[string]map[string]vexStatement
 	vexPuts      int
 
@@ -53,6 +54,9 @@ type fakeOA struct {
 	oaReports      []sbomReport
 	oaGenerated    []string // row ids
 	oaAttached     []string // report ids
+
+	uploads   map[string][]byte // digest -> SBOM sent to …/sbom/upload; nil = a version without it
+	busyScans int               // vulnerability scans still to answer 409
 
 	props map[string]map[string]string // artifact (row) id -> properties
 
@@ -104,7 +108,7 @@ func (f *fakeOA) serve(rw http.ResponseWriter, r *http.Request) {
 			http.NotFound(rw, r)
 			return
 		}
-		writeJSON(rw, http.StatusOK, Repository{Name: name, RepoType: t, UpstreamURL: f.repoUpstream[name]})
+		writeJSON(rw, http.StatusOK, Repository{Name: name, Format: f.repoFormats[name], RepoType: t, UpstreamURL: f.repoUpstream[name]})
 
 	case strings.HasSuffix(path, "/vex/statements") && r.Method == http.MethodGet:
 		f.mu.Lock()
@@ -159,6 +163,27 @@ func (f *fakeOA) serve(rw http.ResponseWriter, r *http.Request) {
 		}
 		rw.WriteHeader(http.StatusCreated)
 
+	case r.Method == http.MethodPost && strings.HasSuffix(path, "/sbom/upload") && f.uploads != nil:
+		digest := r.URL.Query().Get("digest")
+		if digest == "" {
+			http.Error(rw, `{"code":"validation_failed"}`, http.StatusBadRequest)
+			return
+		}
+		doc, _ := io.ReadAll(r.Body)
+		f.mu.Lock()
+		f.uploads[digest] = doc
+		f.oaReports = append(f.oaReports, sbomReport{ID: digest, ArtifactID: digest, Format: "cyclonedx"})
+		delete(f.noSBOM, digest)
+		f.mu.Unlock()
+		rw.WriteHeader(http.StatusCreated)
+
+	case r.Method == http.MethodGet && strings.Contains(path, "/sbom/") && strings.HasSuffix(path, "/download"):
+		id := strings.TrimSuffix(path[strings.LastIndex(path, "/sbom/")+len("/sbom/"):], "/download")
+		f.mu.Lock()
+		doc := f.uploads[id]
+		f.mu.Unlock()
+		_, _ = rw.Write(doc)
+
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/sbom"):
 		f.mu.Lock()
 		reports := append([]sbomReport(nil), f.oaReports...)
@@ -196,6 +221,12 @@ func (f *fakeOA) serve(rw http.ResponseWriter, r *http.Request) {
 			f.mu.Unlock()
 			rw.WriteHeader(http.StatusUnprocessableEntity)
 			_, _ = io.WriteString(rw, `{"error":"the image has no SBOM; attach one with cosign (attach sbom or attest) or push it as an OCI referrer","code":"no_sbom"}`)
+			return
+		}
+		if f.busyScans > 0 {
+			f.busyScans--
+			f.mu.Unlock()
+			http.Error(rw, `{"code":"conflict"}`, http.StatusConflict)
 			return
 		}
 		f.bodies = append(f.bodies, body)

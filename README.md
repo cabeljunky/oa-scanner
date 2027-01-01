@@ -84,9 +84,8 @@ platform manifest as its own artifact:
   Their content is used, see [BuildKit SBOM and provenance](#buildkit-sbom-and-provenance).
 - A platform digest is scanned once per sweep, even when the package listing
   also holds it as its own row.
-- Images in **proxy** repositories are not inspected unless `OA_ORIGIN_SYNC` is on.
-  OpenArtifact can't scan them without an SBOM anyway, and inspecting them makes
-  the proxy fetch manifests from its upstream (e.g. Docker Hub rate limits).
+- Of an image in a **proxy** repository only the platforms that were pulled through
+  the proxy are scanned, see [Images in proxy repositories](#images-in-proxy-repositories).
 - To inspect an index, oa-scanner reads it from the OpenArtifact registry
   (`OA_REGISTRY`). If that fails, the image is scanned as one artifact, as before.
 
@@ -221,9 +220,9 @@ Notes:
   instead (`http://openartifact:8080/v2/token`). A proxy that is down
   (Traefik: `503 no available server`) then no longer blocks pulls. Realms of
   other registries are left alone.
-- **Hosted repositories only.** OpenArtifact ingests SBOMs only when they are
-  pushed to a hosted docker repository. Images in proxy repositories (e.g. a
-  `dhi.io` or Docker Hub proxy) are skipped with a warning.
+- **Proxy repositories.** Nothing can be pushed to a proxy, so the SBOMs of its
+  images are stored in another way, see
+  [Images in proxy repositories](#images-in-proxy-repositories).
 - **Once per image per run.** Each manifest digest is processed once while the
   process runs, so a failing image is not pulled again on every tag or sweep.
   Restart oa-scanner to retry.
@@ -234,6 +233,40 @@ Notes:
   covers both. The registry uses the token as the password (the username is ignored).
 - OpenArtifact also starts an `osv` scan by itself when an SBOM arrives, so the
   first scan of an image can show up twice.
+
+### Images in proxy repositories
+
+With `OA_GENERATE_SBOM=true`, oa-scanner also scans the images that were pulled
+through a proxy repository, such as a Docker Hub, Quay or `dhi.io` proxy. It creates
+their SBOM with syft. OpenArtifact doesn't accept pushes to a proxy, so the SBOM goes
+to the first of these that is available:
+
+| Where the SBOM goes | When | Where the results are |
+|---|---|---|
+| OpenArtifact's SBOM upload (`POST …/sbom/upload`) | the OpenArtifact version has it. oa-scanner checks this once per sweep | on the proxied image |
+| the hosted docker repository named in `OA_PROXY_SBOM_REPO` (`sbom.proxy_repo`) | the OpenArtifact version has no upload, and the setting is used | in that repository, under the digest of the image |
+| nowhere | otherwise | the images are not scanned; one warning per repository says why |
+
+```
+[INFO]  Completed repository discovery sweep (3 repositories queued: 1 hosted, 2 proxy)
+[INFO]  hub/library/alpine@3.18.0 is a multi-platform image: scanning 1 platforms (linux/amd64)
+[INFO]  Stored the SBOM of hub/library/alpine@sha256:c066… (15 packages), uploaded to hub, in 1.523s
+[INFO]  Scan started for hub/library/alpine@3.18.0 -> HTTP 200 (…)
+```
+
+- **Only what was pulled.** Images nobody pulled are not in OpenArtifact's listing.
+  Of a multi-platform image, only the platforms in the proxy's cache are scanned, so a
+  sweep does not download the others. When no platform was pulled, such as for an image
+  only a Helm chart names, one platform is scanned: the first of `OA_PLATFORMS`, else
+  `linux/amd64`. This downloads it through the proxy.
+- **Upstream requests.** Reading an image through the proxy can make OpenArtifact ask
+  the upstream for a manifest. That counts towards its rate limit (e.g. Docker Hub).
+- **`OA_PROXY_SBOM_REPO`.** Create a separate hosted docker repository for it. It holds
+  only SBOMs, no images, at `<proxy repository>/<image>`. A policy that quarantines
+  an image there does **not** block the download from the proxy. It needs
+  `OA_SBOM_PUSH=true` (default) and is not used once OpenArtifact has the upload.
+- `syft` must be in `OA_SBOM_GENERATORS`: OpenArtifact's own generator can only attach
+  an SBOM to an image in a hosted repository.
 
 ### Origin sync: SBOM, signatures, attestations and VEX from the source
 
@@ -286,8 +319,8 @@ Details:
   OpenArtifact requires one. Statements OpenArtifact already holds with the same
   status and justification are not rewritten. The impact statement notes
   `imported by oa-scanner from <origin>`.
-- **Proxy images still can't be scanned** without an SBOM: OpenArtifact only
-  ingests SBOMs in hosted repositories. Their VEX decisions are still imported.
+- **Proxy images** get their VEX decisions, but not the origin's SBOM. They are scanned
+  from an SBOM made with syft, see [Images in proxy repositories](#images-in-proxy-repositories).
 - **Rate limits (Docker Hub).** Existence checks use `HEAD` requests, which
   Docker Hub does not count as pulls. Manifests are only fetched when an
   attachment exists. The image index and BuildKit attestations are read from
@@ -387,7 +420,7 @@ default, and work in sweeps and on webhooks:
 first the hosted ones, by its path with or without the original registry
 (`jetstack/app` or `quay.io/jetstack/app`), then the proxies of its registry.
 Asking a proxy for an image makes it fetch the manifest. From there an image is
-scanned like any other, so an image in a proxy repository needs an SBOM.
+scanned like any other [image in a proxy repository](#images-in-proxy-repositories).
 
 ```
 [INFO]  Chart charts/cert-manager@v1.14.2 deploys 4 images, 3 of them in OpenArtifact
@@ -489,6 +522,7 @@ and [scanning API](https://github.com/openartifact/openartifact/blob/main/docs/r
 | List packages of a repository | `GET /api/v1/repositories/{name}/packages` | **`read`** on the repository |
 | Read the header of a proxied `deb` or `rpm` | `GET /api/v1/repositories/{name}/packages/{id}/download` | **`read`** on the repository |
 | Start a vulnerability scan | `POST /api/v1/repositories/{name}/vuln/scan` | **Global `manage`** (admin): *"403 Admin access required"* |
+| Upload the SBOM of an image in a proxy repository (`OA_GENERATE_SBOM`) | `POST /api/v1/repositories/{name}/sbom/upload` | **Global `manage`** (admin) |
 | Start a license scan (`OA_SCAN_LICENSES`) | `POST /api/v1/repositories/{name}/license/scan` | **Global `manage`** (admin) |
 
 So the token needs **`read` + `manage` on all repositories** (`.*`).
@@ -702,6 +736,7 @@ sbom:
   generators: [openartifact, syft]
   push: true
   buildkit: true
+  # proxy_repo: oa-proxy-sboms   # only for an OpenArtifact version without SBOM upload
 
 registry:
   host: openartifact:8080
@@ -771,6 +806,7 @@ services:
 | `OA_SBOM_GENERATORS` | `openartifact,syft` | SBOM generators to try, in order: `openartifact` (OpenArtifact's `sbom/generate` + `attach`), `syft` (pull the image and catalog it) |
 | `OA_SBOM_PUSH` | `true` | Push an SBOM as an OCI referrer of the image (no tag) when OpenArtifact's own SBOM function can't take it (over 4096 bytes, platform image, attach failed). `false`: never push SBOMs |
 | `OA_SBOM_BUILDKIT` | `true` | Publish the SBOM and provenance that `docker buildx --sbom --provenance` stores in the image index as OCI referrers, so OpenArtifact shows and scans them. See [BuildKit SBOM and provenance](#buildkit-sbom-and-provenance) |
+| `OA_PROXY_SBOM_REPO` | – | Hosted docker repository for the SBOMs and scan results of images in proxy repositories. Only used when the OpenArtifact version has no SBOM upload. See [images in proxy repositories](#images-in-proxy-repositories) |
 | `OA_REGISTRY` | host of `OA_URL` | Registry `host[:port]` for pulling images and pushing SBOMs |
 | `OA_REGISTRY_INSECURE` | `true` if `OA_URL` is `http://` | Talk to the registry over plain HTTP |
 | `OA_PLATFORMS` | `all` | Platforms of multi-platform images to scan, e.g. `linux/amd64,linux/arm64`. See [multi-platform images](#multi-platform-images) |

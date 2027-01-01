@@ -11,8 +11,8 @@ package main
 //     OpenArtifact ingests on push, and
 //  4. requests the vulnerability scan again.
 //
-// OpenArtifact only ingests SBOMs pushed to hosted docker repositories, so
-// proxy repositories are skipped.
+// OpenArtifact only ingests SBOMs pushed to hosted docker repositories. Where
+// those of images in proxy repositories go is decided in proxyimage.go.
 
 import (
 	"context"
@@ -106,18 +106,16 @@ func isNoSBOM(body []byte) bool {
 }
 
 // sbomPossible reports whether an SBOM can be attached to job's image:
-// hosted repository and image present in the registry.
+// hosted repository, or a store for the SBOMs of proxied images, and image
+// present in the registry.
 func (w *ScannerWorker) sbomPossible(ctx context.Context, job ScanJob) bool {
 	repoType, err := w.repositoryType(ctx, job.Repo)
 	if err != nil {
 		logWarn("SBOM not generated for %s: cannot determine repository type: %v", job, err)
 		return false
 	}
-	if repoType != "hosted" {
-		if w.warnOnce("sbom|" + job.Repo) {
-			logWarn("SBOMs are not generated for images in %q: OpenArtifact only ingests SBOMs pushed to hosted docker repositories (%q is %s). Further images of this repository are logged at debug level", job.Repo, job.Repo, repoType)
-		}
-		w.debugf("sbom: not generated for %s (%s repository)", job, repoType)
+	if repoType != "hosted" && !job.proxySBOM() {
+		w.debugf("sbom: not generated for %s (%s repository); %s", job, repoType, w.whyNoProxySBOM())
 		return false
 	}
 	if job.ImageMissing {
@@ -133,7 +131,7 @@ func (w *ScannerWorker) syftSBOM(ctx context.Context, job ScanJob) bool {
 	if w.sbomGen == nil {
 		return false
 	}
-	if !w.sbomDone.claim(job.ArtifactID) {
+	if !w.sbomDone.claim(job.Repo + "|" + job.ArtifactID) {
 		w.debugf("sbom: %s already generated for %s in this run; not repeating", job.ArtifactID, job)
 		return false
 	}
@@ -149,6 +147,16 @@ func (w *ScannerWorker) syftSBOM(ctx context.Context, job ScanJob) bool {
 		return false
 	}
 	w.debugf("sbom: %s cataloged %d packages, %d bytes in %s", job, packages, len(sbom), time.Since(started))
+
+	if job.proxySBOM() {
+		where, err := w.storeProxySBOM(ctx, job, sbom, "syft")
+		if err != nil {
+			logError("Storing the SBOM of %s failed: %v", job, err)
+			return false
+		}
+		logInfo("Stored the SBOM of %s (%d packages), %s, in %s", job, packages, where, time.Since(started).Round(time.Millisecond))
+		return true
+	}
 
 	// Prefer OpenArtifact's own SBOM function: nothing is pushed.
 	ok, reason := w.openArtifactSBOMFrom(ctx, job, componentsFromSBOM(sbom), "syft")

@@ -28,6 +28,9 @@ sbom:
   generators: [openartifact, syft]
   push: true
   buildkit: true   # publish buildx --sbom/--provenance attestations as OCI referrers
+  # Images in proxy repositories are scanned too. Only an OpenArtifact version
+  # without SBOM upload needs a hosted docker repository for their SBOMs:
+  # proxy_repo: oa-proxy-sboms
 
 registry:
   host: openartifact.internal:8080   # OpenArtifact's registry on the backend network

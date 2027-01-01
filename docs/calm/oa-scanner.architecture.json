@@ -1075,7 +1075,7 @@
         {
           "relationship-unique-id": "sbom-generators-use-registry",
           "sequence-number": 9,
-          "description": "Else push the SBOM as an OCI referrer of the digest (OA_SBOM_PUSH)"
+          "description": "Else push the SBOM as an OCI referrer of the digest (OA_SBOM_PUSH); for an image in a proxy repository POST sbom/upload, else push to OA_PROXY_SBOM_REPO"
         },
         {
           "relationship-unique-id": "worker-calls-api",
