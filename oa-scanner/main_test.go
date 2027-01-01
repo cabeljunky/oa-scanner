@@ -928,7 +928,7 @@ func TestScanJobFor(t *testing.T) {
 		{
 			name:       "missing version is skipped",
 			row:        PackageRow{Name: "lib", Format: "maven"},
-			wantReason: "rows without name or version",
+			wantReason: "files without a package version (proxy indexes and metadata)",
 		},
 	}
 	for _, tt := range tests {
@@ -1093,7 +1093,10 @@ func TestScannersFor_EcosystemSupport(t *testing.T) {
 	}{
 		{"npm", "[osv trivy grype]"},
 		{"docker", "[osv trivy grype]"},
-		{"helm", "[osv]"}, // trivy/grype do not support helm
+		{"apk", "[osv trivy grype]"},
+		{"composer", "[osv trivy grype]"},
+		{"pub", "[osv trivy grype]"},
+		{"cran", "[osv]"}, // trivy and grype do not support CRAN
 	}
 	for _, tt := range tests {
 		got := w.scannersFor(context.Background(), ScanJob{Repo: "r", Name: "p", Version: "1", Ecosystem: tt.ecosystem})
@@ -1108,10 +1111,10 @@ func TestScannersFor_EcosystemSupport(t *testing.T) {
 
 func TestScannersFor_FallsBackToOSV(t *testing.T) {
 	oa := newFakeOA(t)
-	oa.scannerReady = map[string]bool{"osv": true, "trivy": true}
+	oa.scannerReady = map[string]bool{"osv": true, "trivy": false}
 	w := newTestWorker(oa.srv.URL, func(c *Config) { c.Scanners = []string{"trivy"} })
 
-	got := w.scannersFor(context.Background(), ScanJob{Repo: "r", Ecosystem: "helm"})
+	got := w.scannersFor(context.Background(), ScanJob{Repo: "r", Ecosystem: "npm"})
 	if fmt.Sprint(got) != "[osv]" {
 		t.Errorf("scanners = %v, want [osv]", got)
 	}
@@ -1204,7 +1207,7 @@ func TestEndToEnd_MultipleScannersPerEcosystem(t *testing.T) {
 	for _, b := range oa.bodies {
 		got[fmt.Sprint(b["package_name"])] = fmt.Sprint(b["scanners"])
 	}
-	if got["lodash"] != "[osv trivy grype]" || got["nginx"] != "[osv]" {
+	if got["lodash"] != "[osv trivy grype]" || got["nginx"] != "" {
 		t.Errorf("scanners per package = %v", got)
 	}
 	if !strings.Contains(buf.String(), "scanners osv,trivy,grype)") {
@@ -1226,7 +1229,7 @@ func TestEnqueueRepo_CapsSkipDebugLines(t *testing.T) {
 	if n := strings.Count(out, "[debian] skip "); n != skipExamples {
 		t.Errorf("logged %d skip lines, want %d\n%s", n, skipExamples, out)
 	}
-	if !strings.Contains(out, "further rows skipped") || !strings.Contains(out, "Queued 0 scans, skipped 50 rows without name or version") {
+	if !strings.Contains(out, "further rows skipped") || !strings.Contains(out, "Queued 0 scans, skipped 50 files without a package version (proxy indexes and metadata)") {
 		t.Errorf("missing cap notice or summary\n%s", out)
 	}
 }

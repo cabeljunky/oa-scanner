@@ -18,7 +18,7 @@ title: "Worker Calls Api"
         </tr>
         <tr>
             <th>Description</th>
-            <td>Resolves packages, reads scanner readiness and requests vuln/scan (Bearer OA_TOKEN, retries on 429/5xx).</td>
+            <td>Resolves packages, reads scanner readiness and requests vuln/scan (also for the images and settings of Helm charts) and, with OA_SCAN_LICENSES, license/scan (Bearer OA_TOKEN, retries on 429/5xx).</td>
         </tr>
         <tr>
             <th>Protocol</th>

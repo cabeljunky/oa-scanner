@@ -141,6 +141,9 @@ func buildConfig(src configSource, args []string) (Config, error) {
 	if cfg.Scanners, err = parseScanners(src("OA_SCANNERS")); err != nil {
 		return cfg, fmt.Errorf("invalid OA_SCANNERS: %w", err)
 	}
+	cfg.ScanLicenses = src.boolean("OA_SCAN_LICENSES", false)
+	cfg.ScanChartImages = src.boolean("OA_SCAN_CHART_IMAGES", false)
+	cfg.ScanChartConfig = src.boolean("OA_SCAN_CHART_CONFIG", false)
 	cfg.GenerateSBOM = src.boolean("OA_GENERATE_SBOM", false)
 	if cfg.SBOMGenerators, err = parseSBOMGenerators(src.str("OA_SBOM_GENERATORS", "openartifact,syft")); err != nil {
 		return cfg, fmt.Errorf("invalid OA_SBOM_GENERATORS: %w", err)
@@ -199,6 +202,9 @@ var yamlKeys = map[string]string{
 	"scan.cron_enabled":  "OA_SCAN_CRON_ENABLED",
 	"scan.on_startup":    "OA_SCAN_ON_STARTUP",
 	"scan.scanners":      "OA_SCANNERS",
+	"scan.licenses":      "OA_SCAN_LICENSES",
+	"scan.chart_images":  "OA_SCAN_CHART_IMAGES",
+	"scan.chart_config":  "OA_SCAN_CHART_CONFIG",
 	"scan.platforms":     "OA_PLATFORMS",
 	"scan.slot_wait":     "OA_SCAN_SLOT_WAIT",
 
