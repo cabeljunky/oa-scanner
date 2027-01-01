@@ -166,7 +166,7 @@
       "unique-id": "openartifact-api",
       "node-type": "service",
       "name": "OpenArtifact REST API",
-      "description": "/api/v1: repositories, packages, vuln/scan, vuln/scans, vuln/scanners, sbom, sbom/generate, sbom/{id}/attach, artifacts/{id}/properties, vex/statements.",
+      "description": "/api/v1: repositories, packages, vuln/scan, vuln/scans, vuln/scanners, license/scan, license/scans, sbom, sbom/generate, sbom/{id}/attach, artifacts/{id}/properties, vex/statements.",
       "interfaces": [
         {
           "unique-id": "openartifact-rest",
@@ -518,7 +518,7 @@
     },
     {
       "unique-id": "worker-calls-api",
-      "description": "Resolves packages, reads scanner readiness and requests vuln/scan (Bearer OA_TOKEN, retries on 429/5xx).",
+      "description": "Resolves packages, reads scanner readiness and requests vuln/scan (also for the images and settings of Helm charts) and, with OA_SCAN_LICENSES, license/scan (Bearer OA_TOKEN, retries on 429/5xx).",
       "protocol": "HTTP",
       "relationship-type": {
         "connects": {

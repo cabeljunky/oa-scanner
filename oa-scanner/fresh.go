@@ -54,14 +54,17 @@ func (w *ScannerWorker) recentlyScanned(ctx context.Context, job ScanJob) bool {
 	}
 
 	var want string
-	if scanners := w.scannersFor(ctx, job); scanners != nil {
+	kind := "vuln"
+	if job.License {
+		kind = "license"
+	} else if scanners := w.scannersFor(ctx, job); scanners != nil {
 		sorted := slices.Clone(scanners)
 		slices.Sort(sorted)
 		want = strings.Join(sorted, ",")
 	}
 
 	var last time.Time
-	for _, s := range w.pastScans(ctx, job.Repo)[job.ArtifactID] {
+	for _, s := range w.pastScans(ctx, job.Repo, kind)[job.ArtifactID] {
 		if (want == "" || s.scanner == want) && s.scannedAt.After(last) {
 			last = s.scannedAt
 		}
@@ -79,17 +82,21 @@ func (w *ScannerWorker) recentlyScanned(ctx context.Context, job ScanJob) bool {
 }
 
 // pastScans returns the stored scans of repo by artifact id, read once per
-// sweep. A failed read is logged and treated as "no scans": the artifacts are
-// scanned as before.
-func (w *ScannerWorker) pastScans(ctx context.Context, repo string) map[string][]pastScan {
+// sweep. kind is "vuln" or "license". A failed read is logged and treated as
+// "no scans": the artifacts are scanned as before.
+func (w *ScannerWorker) pastScans(ctx context.Context, repo, kind string) map[string][]pastScan {
 	h := &w.history
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if scans, ok := h.repos[repo]; ok {
+	key := repo
+	if kind != "vuln" {
+		key = kind + "|" + repo
+	}
+	if scans, ok := h.repos[key]; ok {
 		return scans
 	}
 
-	scans, err := w.listScans(ctx, repo)
+	scans, err := w.listScans(ctx, repo, kind)
 	if err != nil {
 		logWarn("[%s] Could not read the stored scans (%v); every artifact of the repository is scanned", repo, err)
 		scans = map[string][]pastScan{}
@@ -99,30 +106,42 @@ func (w *ScannerWorker) pastScans(ctx context.Context, repo string) map[string][
 	if h.repos == nil {
 		h.repos = map[string]map[string][]pastScan{}
 	}
-	h.repos[repo] = scans
+	h.repos[key] = scans
 	return scans
 }
 
-// listScans reads GET /api/v1/repositories/{repo}/vuln/scans. Only scans that
-// finished (completed) count, and scans being redone (scanning) that have
-// the date of their earlier run.
-func (w *ScannerWorker) listScans(ctx context.Context, repo string) (map[string][]pastScan, error) {
-	reqURL := fmt.Sprintf("%s/api/v1/repositories/%s/vuln/scans", w.cfg.BaseURL, url.PathEscape(repo))
+// listScans reads every page of GET /api/v1/repositories/{repo}/<kind>/scans.
+// Only scans that finished (completed) count, and scans being redone
+// (scanning) that have the date of their earlier run.
+func (w *ScannerWorker) listScans(ctx context.Context, repo, kind string) (map[string][]pastScan, error) {
+	out := map[string][]pastScan{}
+	for page := 1; ; page++ {
+		more, err := w.listScanPage(ctx, repo, kind, page, out)
+		if err != nil || !more {
+			return out, err
+		}
+	}
+}
+
+// listScanPage adds one page of stored scans to out and reports whether there
+// are more.
+func (w *ScannerWorker) listScanPage(ctx context.Context, repo, kind string, page int, out map[string][]pastScan) (bool, error) {
+	reqURL := fmt.Sprintf("%s/api/v1/repositories/%s/%s/scans?page=%d&per_page=100", w.cfg.BaseURL, url.PathEscape(repo), kind, page)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
-		return nil, err
+		return false, err
 	}
 	if w.cfg.APIToken != "" {
 		req.Header.Set("Authorization", "Bearer "+w.cfg.APIToken)
 	}
 	resp, err := w.doWithRetry(ctx, req)
 	if err != nil {
-		return nil, err
+		return false, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("GET …/vuln/scans returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return false, fmt.Errorf("GET …/%s/scans returned HTTP %d: %s", kind, resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
 	var result struct {
@@ -132,12 +151,11 @@ func (w *ScannerWorker) listScans(ctx context.Context, repo string) (map[string]
 			ScanStatus string  `json:"scan_status"`
 			ScannedAt  *string `json:"scanned_at"`
 		} `json:"scans"`
+		HasMore bool `json:"has_more"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, fmt.Errorf("decode scans: %w", err)
+		return false, fmt.Errorf("decode scans: %w", err)
 	}
-
-	out := map[string][]pastScan{}
 	for _, s := range result.Scans {
 		if s.ScannedAt == nil || (s.ScanStatus != "completed" && s.ScanStatus != "scanning") {
 			continue
@@ -148,5 +166,5 @@ func (w *ScannerWorker) listScans(ctx context.Context, repo string) (map[string]
 		}
 		out[s.ArtifactID] = append(out[s.ArtifactID], pastScan{scanner: s.Scanner, scannedAt: at})
 	}
-	return out, nil
+	return result.HasMore && len(result.Scans) > 0, nil
 }

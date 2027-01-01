@@ -115,9 +115,13 @@ func TestTriggerScan_CachedDebUsesItsHeader(t *testing.T) {
 		t.Fatal(reason)
 	}
 
+	started := testutil.CaptureLog(t)
 	w := newTestWorker(srv.URL)
 	w.triggerScan(context.Background(), job)
 	w.triggerScan(context.Background(), job)
+	if want := "Scan started for debian/libssl3@3.0.17-1~deb12u2 (source package openssl@3.0.17-1~deb12u2)"; !strings.Contains(started.String(), want) {
+		t.Errorf("log does not name the package and its source, want %q\n%s", want, started)
+	}
 	want := `{"artifact_id":"row-1","ecosystem":"deb","package_name":"openssl","package_version":"3.0.17-1~deb12u2"}`
 	if body.Load() != want {
 		t.Errorf("scan request = %v, want %s", body.Load(), want)

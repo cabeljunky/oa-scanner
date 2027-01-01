@@ -13,6 +13,9 @@ scan:
   cron_enabled: true
   on_startup: true
   scanners: [osv, trivy, grype]
+  licenses: true   # a "block" license policy quarantines packages that violate it
+  chart_images: true   # scan the images Helm charts deploy
+  chart_config: false  # needs an OpenArtifact version that can check Helm charts
   platforms: all
   slot_wait: 15m
 

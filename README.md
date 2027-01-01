@@ -24,9 +24,10 @@ per artifact to `POST /api/v1/repositories/{name}/vuln/scan`:
 
 | Repository format | Request | Notes |
 |---|---|---|
-| `cargo`, `deb`, `go`, `maven`, `npm`, `nuget`, `pypi`, `rpm`, `rubygems` | `artifact_id` = listing row id, `ecosystem` = format, `package_name`, `package_version` | One scan per name@version; extra files of the same version (jar + pom, …) are not scanned twice |
+| `apk`, `cargo`, `composer`, `cran`, `deb`, `go`, `maven`, `npm`, `nuget`, `pub`, `pypi`, `rpm`, `rubygems` | `artifact_id` = listing row id, `ecosystem` = format, `package_name`, `package_version` | One scan per name@version; extra files of the same version (jar + pom, …) are not scanned twice. An `apk` is scanned once per Alpine release, because the advisories differ. Composer branches (`dev-main`) and apk packages outside a release (`edge`) are skipped: there are no advisories for them |
 | `docker` | `ecosystem: docker`, `artifact_id` = manifest digest (`sha256:…`) | OpenArtifact scans the packages of the image's **SBOM**. Layer blobs (`<image>/blobs/sha256:…`) are skipped; tags pointing to the same manifest are scanned once. An image pushed without an SBOM answers `422 no_sbom`, which is logged as a warning. |
-| anything else (`helm`, `raw`, `terraform`, …) | – | Skipped: not supported by OpenArtifact's scanners |
+| `helm` | – | Skipped unless a chart option is on: there are no advisories for charts. oa-scanner can scan the images a chart deploys and its settings, see [Helm charts](#helm-charts) |
+| anything else (`raw`, `terraform`, …) | – | Skipped: not supported by OpenArtifact's scanners |
 
 Each repository sweep logs a summary, e.g.
 `[INFO]  [dhi-io] Queued 3 scans, skipped 104 docker layer blobs (the image is scanned via its manifest)`.
@@ -45,10 +46,15 @@ indexes, metadata and Maven `.pom` files are skipped.
 For `deb` and `rpm` the path is not enough: it leaves out the epoch of the
 version and, for a `deb`, the source package that Debian and Ubuntu file their
 advisories under. oa-scanner reads both from the start of the cached file, once
-per package and run. The result of `libssl3` is therefore named after its source
-package, `openssl`. This needs the `read` permission on the repository. A file
+per package and run. OpenArtifact names a scan after the package that was looked
+up, so it shows the result of `libssl3` as `openssl`; the oa-scanner log names both:
+`debian/libssl3@3.0.17-1~deb12u2 (source package openssl@3.0.17-1~deb12u2)`. Reading
+the file needs the `read` permission that listing the repository needs too. A file
 that cannot be read, for example because it is quarantined, is skipped with a
 warning, because its name alone would give a wrong result.
+
+For `apk`, OpenArtifact (0.34.0 or later) finds the Alpine release in the path and
+the source package in the cached `APKINDEX.tar.gz` of the same directory.
 
 ### Multi-platform images
 
@@ -342,6 +348,68 @@ startup and nothing is imported. OpenArtifact verifies copied attachments again
 against the repository's own attestation trust configuration
 (*Settings → Security → Attestations*).
 
+### License scans
+
+With `OA_SCAN_LICENSES=true` (`scan.licenses` in the config file), oa-scanner also
+asks OpenArtifact for the licenses of every package, in sweeps and on webhooks.
+OpenArtifact reads the license the package file declares, checks it against the
+license policies of the repository and the global ones, and keeps the result:
+
+```
+[INFO]  License of npm/lodash@4.17.20: MIT
+[WARN]  License policy "no-gpl" (block) violated by npm/some-lib@1.0.0: …
+```
+
+> **A policy with action `block` quarantines a package that violates it:**
+> OpenArtifact refuses its download until an administrator approves it. Without
+> such a policy the scan only records and reports.
+
+| Format | License read from |
+|---|---|
+| `npm`, `pypi`, `composer`, `nuget`, `rubygems`, `helm` | the package file |
+| `maven` | the `.pom`, also the parent's when that is stored or cached. A quarantine therefore applies to the `.pom`, not to the jar |
+| `cargo` | the `.crate` file; hosted repositories only, OpenArtifact can't read a proxied crate |
+| `docker` | not scanned here: the licenses are in the image's SBOM |
+| anything else (`apk`, `cran`, `deb`, `go`, `pub`, `rpm`, …) | – OpenArtifact reads no license from these |
+
+### Helm charts
+
+There are no advisories for charts, so a chart is not scanned by its name and
+version like other packages. Two options scan what it deploys. Both are off by
+default, and work in sweeps and on webhooks:
+
+| Setting | What it does | Where the results are |
+|---|---|---|
+| `OA_SCAN_CHART_IMAGES` (`scan.chart_images`) | renders the chart like `helm template` and scans the images it uses | on the images |
+| `OA_SCAN_CHART_CONFIG` (`scan.chart_config`) | asks OpenArtifact to check the chart's settings, such as privileged containers, with `trivy config` | on the chart |
+
+**Images.** Each image is looked for in the docker repositories of OpenArtifact:
+first the hosted ones, by its path with or without the original registry
+(`jetstack/app` or `quay.io/jetstack/app`), then the proxies of its registry.
+Asking a proxy for an image makes it fetch the manifest. From there an image is
+scanned like any other, so an image in a proxy repository needs an SBOM.
+
+```
+[INFO]  Chart charts/cert-manager@v1.14.2 deploys 4 images, 3 of them in OpenArtifact
+[WARN]  Images of chart charts/cert-manager@v1.14.2 not scanned, as no docker repository of OpenArtifact has them: quay.io/…
+```
+
+- Only the chart's default values are used. Images that other values switch on
+  are not found, and neither are images named in an argument of a container.
+- A chart that cannot be rendered without values of your own is reported and
+  its images are not scanned.
+- `OA_EXCLUDE_REPOS` applies to the docker repositories too.
+
+**Configuration.** This needs an OpenArtifact version that can scan the `helm`
+ecosystem, with `trivy` installed. An older version refuses the request;
+oa-scanner then logs one warning per sweep and goes on with everything else:
+
+```
+[WARN]  This OpenArtifact version cannot check the configuration of Helm charts: OA_SCAN_CHART_CONFIG has no effect until it is upgraded
+```
+
+`OA_SCANNERS` does not matter for this check: only `trivy` can do it.
+
 ### Multiple scanners
 
 Set `OA_SCANNERS` to run several scanners in one scan, for example
@@ -355,7 +423,9 @@ requests scanners that can do the job:
 
    | Ecosystem | `osv` | `trivy` | `grype` |
    |---|:-:|:-:|:-:|
-   | `cargo`, `go`, `maven`, `npm`, `nuget`, `pypi`, `rubygems` | ✓ | ✓ | ✓ |
+   | `cargo`, `composer`, `go`, `maven`, `npm`, `nuget`, `pub`, `pypi`, `rubygems` | ✓ | ✓ | ✓ |
+   | `apk` | ✓ | ✓ | ✓ |
+   | `cran` | ✓ | – | – |
    | `deb`, `rpm` (`trivy`/`grype` need the distribution release, otherwise OpenArtifact substitutes `osv`) | ✓ | ✓ | ✓ |
    | `docker` (packages of the image SBOM) | ✓ | ✓ | ✓ |
 
@@ -409,7 +479,7 @@ in OpenArtifact's **Security** view.
 
 ## Required OpenArtifact permissions
 
-oa-scanner calls three OpenArtifact endpoints. Their requirements, per the
+oa-scanner calls these OpenArtifact endpoints. Their requirements, per the
 OpenArtifact [RBAC](https://github.com/openartifact/openartifact/blob/main/docs/security/rbac.md)
 and [scanning API](https://github.com/openartifact/openartifact/blob/main/docs/reference/api/scanning.md) docs:
 
@@ -417,7 +487,9 @@ and [scanning API](https://github.com/openartifact/openartifact/blob/main/docs/r
 |---|---|---|
 | Discover repositories | `GET /api/v1/repositories` | Any authenticated principal. Only repositories the token can **read** are returned. |
 | List packages of a repository | `GET /api/v1/repositories/{name}/packages` | **`read`** on the repository |
+| Read the header of a proxied `deb` or `rpm` | `GET /api/v1/repositories/{name}/packages/{id}/download` | **`read`** on the repository |
 | Start a vulnerability scan | `POST /api/v1/repositories/{name}/vuln/scan` | **Global `manage`** (admin): *"403 Admin access required"* |
+| Start a license scan (`OA_SCAN_LICENSES`) | `POST /api/v1/repositories/{name}/license/scan` | **Global `manage`** (admin) |
 
 So the token needs **`read` + `manage` on all repositories** (`.*`).
 
@@ -615,6 +687,9 @@ scan:
   cron_enabled: true       # false: no periodic scans
   on_startup: true
   scanners: [osv, trivy, grype]
+  licenses: false          # true: also scan package licenses
+  chart_images: false      # true: scan the images Helm charts deploy
+  chart_config: false      # true: check Helm chart settings (needs OpenArtifact support)
   platforms: all           # or [linux/amd64, linux/arm64]
   slot_wait: 15m
 
@@ -685,10 +760,13 @@ services:
 | `OA_CONFIG` | – | YAML config file (same as `-config <path>`); its settings win over environment variables. A missing file is reported, not fatal. See [config file](#config-file-yaml) |
 | `OA_SCAN_CRON` | `0 */6 * * *` | Cron schedule for full sweeps. `off` / `disabled` also disables it |
 | `OA_SCAN_CRON_ENABLED` | `true` | `false` switches the periodic cron scan off. Startup scans, webhooks and `POST /scan` still work |
-| `OA_SCAN_ON_STARTUP` | `true` | Run a full sweep at startup. It skips artifacts scanned after the last scheduled cron run (read from `GET …/vuln/scans`) |
+| `OA_SCAN_ON_STARTUP` | `true` | Run a full sweep at startup. It skips artifacts scanned after the last scheduled cron run (read from `GET …/vuln/scans` and `GET …/license/scans`) |
 | `OA_WEBHOOK_SECRET` / `_FILE` | – | HMAC secret for `/webhook`. Unset means signatures are not checked |
 | `OA_TRIGGER_TOKEN` / `_FILE` | – | Bearer token required by `POST /scan`. Unset means the endpoint is open (a warning is logged) |
 | `OA_SCANNERS` | – | Comma-separated scanners: `osv`, `trivy`, `grype`. Empty means the server default (`osv`). See [multiple scanners](#multiple-scanners). An unknown name stops the program at startup |
+| `OA_SCAN_LICENSES` | `false` | Also scan the licenses packages declare and apply the license policies. See [license scans](#license-scans) |
+| `OA_SCAN_CHART_IMAGES` | `false` | Scan the images that Helm charts deploy. See [Helm charts](#helm-charts) |
+| `OA_SCAN_CHART_CONFIG` | `false` | Check the settings of Helm charts with Trivy. Needs an OpenArtifact version that supports it. See [Helm charts](#helm-charts) |
 | `OA_GENERATE_SBOM` | `false` | Generate and attach an SBOM for docker images that have none. See [images without an SBOM](#images-without-an-sbom) |
 | `OA_SBOM_GENERATORS` | `openartifact,syft` | SBOM generators to try, in order: `openartifact` (OpenArtifact's `sbom/generate` + `attach`), `syft` (pull the image and catalog it) |
 | `OA_SBOM_PUSH` | `true` | Push an SBOM as an OCI referrer of the image (no tag) when OpenArtifact's own SBOM function can't take it (over 4096 bytes, platform image, attach failed). `false`: never push SBOMs |

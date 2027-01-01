@@ -45,6 +45,10 @@ type Config struct {
 	RetryDelay    time.Duration
 	Debug         bool
 	Scanners      []string // OA_SCANNERS; empty = server default (osv)
+	ScanLicenses  bool     // OA_SCAN_LICENSES: also scan the licenses packages declare
+
+	ScanChartImages bool // OA_SCAN_CHART_IMAGES: scan the images Helm charts deploy
+	ScanChartConfig bool // OA_SCAN_CHART_CONFIG: check the settings of Helm charts (needs OpenArtifact support)
 
 	GenerateSBOM         bool          // OA_GENERATE_SBOM: create + attach SBOMs for images without one
 	Registry             string        // OA_REGISTRY: registry host[:port], default host of OA_URL
@@ -103,17 +107,20 @@ type ScannerWorker struct {
 
 	scanners scannerStatus // readiness of trivy/grype on the OpenArtifact server
 
-	sbomGen     SBOMGenerator // nil unless OA_GENERATE_SBOM=true
-	sbomDone    sbomState     // manifest digests that already got an SBOM this run
-	originDone  sbomState     // repo|digest pairs already synced from their origin this run
-	repoInfo    sync.Map      // repository name -> Repository (type, upstream_url)
-	trust       *trustStore   // trusted keys for origin signature verification
-	warned      sync.Map      // warnOnce keys
-	scanned     sbomState     // docker repo|digest scanned in the current sweep
-	oaSBOMDone  sbomState     // listing rows OpenArtifact already generated an SBOM for this run
-	originPause sync.Map      // origin registry host -> paused until (rate limit)
-	cachedIDs   sync.Map      // repo|row id of a cached deb or rpm -> packageID from its header
-	history     scanHistory   // stored scans per repository, read by the startup sweep
+	sbomGen       SBOMGenerator // nil unless OA_GENERATE_SBOM=true
+	sbomDone      sbomState     // manifest digests that already got an SBOM this run
+	originDone    sbomState     // repo|digest pairs already synced from their origin this run
+	repoInfo      sync.Map      // repository name -> Repository (type, upstream_url)
+	trust         *trustStore   // trusted keys for origin signature verification
+	warned        sync.Map      // warnOnce keys
+	chartRefs     sync.Map      // repository|row id -> images of a chart
+	imageRepos    imageRepos    // docker repositories the images of charts are looked for in
+	noChartConfig atomic.Bool   // OpenArtifact refused to check a chart's configuration in this sweep
+	scanned       sbomState     // docker repo|digest scanned in the current sweep
+	oaSBOMDone    sbomState     // listing rows OpenArtifact already generated an SBOM for this run
+	originPause   sync.Map      // origin registry host -> paused until (rate limit)
+	cachedIDs     sync.Map      // repo|row id of a cached deb or rpm -> packageID from its header
+	history       scanHistory   // stored scans per repository, read by the startup sweep
 }
 
 // scannerStatus caches GET /vuln/scanners so not every scan asks the server.
@@ -139,9 +146,9 @@ var scannerSupport = func() map[string]map[string]bool {
 		}
 		return m
 	}
-	common := []string{"cargo", "go", "maven", "npm", "nuget", "pypi", "rubygems", "deb", "rpm", "docker"}
+	common := []string{"apk", "cargo", "composer", "go", "maven", "npm", "nuget", "pub", "pypi", "rubygems", "deb", "rpm", "docker"}
 	return map[string]map[string]bool{
-		"osv":   set(common...),
+		"osv":   set(append([]string{"cran"}, common...)...),
 		"trivy": set(common...),
 		"grype": set(common...),
 	}
@@ -168,6 +175,10 @@ type ScanJob struct {
 	ImageMissing bool   // docker: the image could not be found in the OpenArtifact registry
 	SBOMAttached bool   // docker: an SBOM was just attached (e.g. from BuildKit); wait for its ingestion on 422
 	Cached       bool   // a cached file of a proxy repository; Name and Version come from its path
+	Branch       string // apk: Alpine branch of the package, e.g. v3.20; its advisories are per release
+	File         string // cached deb: name@version of the package, when it is looked up as its source package
+	Chart        bool   // a Helm chart: its images and configuration are scanned (scanChart)
+	License      bool   // a license scan instead of a vulnerability scan
 	SkipIfFresh  bool   // startup sweep: skip when scanned after the last scheduled scan (recentlyScanned)
 }
 
@@ -192,6 +203,12 @@ func (j ScanJob) String() string {
 	if j.Platform != "" {
 		s += " [" + j.Platform + "]"
 	}
+	if j.Branch != "" && !strings.HasPrefix(j.Name, j.Branch+"/") { // hosted names start with the branch
+		s += " [" + j.Branch + "]"
+	}
+	if j.File != "" {
+		return j.Repo + "/" + j.File + " (source package " + j.Name + "@" + j.Version + ")"
+	}
 	return s
 }
 
@@ -211,8 +228,9 @@ type PackageRow struct {
 // scanners understand (osv; trivy and grype support a subset). Docker images
 // are scanned separately from their SBOM by manifest digest.
 var scannableEcosystems = map[string]bool{
-	"cargo": true, "deb": true, "go": true, "maven": true,
-	"npm": true, "nuget": true, "pypi": true, "rpm": true, "rubygems": true,
+	"apk": true, "cargo": true, "composer": true, "cran": true, "deb": true,
+	"go": true, "maven": true, "npm": true, "nuget": true, "pub": true,
+	"pypi": true, "rpm": true, "rubygems": true,
 }
 
 func main() {
@@ -449,7 +467,8 @@ func (w *ScannerWorker) fullSweep(ctx context.Context) { w.sweep(ctx, false) }
 // sweep queues every artifact of all (or the single configured) repositories.
 // skipFresh marks the jobs of the startup sweep (ScanJob.SkipIfFresh).
 func (w *ScannerWorker) sweep(ctx context.Context, skipFresh bool) {
-	w.denied.Clear() // give previously denied repos a fresh chance (permissions may have been fixed)
+	w.noChartConfig.Store(false) // OpenArtifact may have been upgraded
+	w.denied.Clear()             // give previously denied repos a fresh chance (permissions may have been fixed)
 	w.scanned.reset()
 	w.history.reset()
 	w.scanners.invalidate()
@@ -567,13 +586,30 @@ func (w *ScannerWorker) enqueueRepo(ctx context.Context, repo string) { w.queueR
 // queueRepo queues a scan of every scannable artifact of repo. skipFresh marks
 // the jobs of the startup sweep (ScanJob.SkipIfFresh).
 func (w *ScannerWorker) queueRepo(ctx context.Context, repo string, skipFresh bool) {
-	queued := 0
+	queued, licenses := 0, 0
 	skipped := map[string]int{}
 	seen := map[string]bool{} // one scan per artifact, even when it has several files
 
 	err := w.listPackages(ctx, repo, nil, func(rows []PackageRow) bool {
 		for _, row := range rows {
-			job, reason := scanJobFor(repo, row)
+			if w.cfg.ScanLicenses {
+				job, reason := licenseJobFor(repo, row)
+				key := "license|" + job.Name + "@" + job.Version
+				if reason != "" {
+					w.debugf("[%s] no license scan of %s: %s", repo, row.Name, reason)
+				} else if !seen[key] {
+					seen[key] = true
+					job.SkipIfFresh = skipFresh
+					select {
+					case w.queue <- job:
+						licenses++
+					case <-ctx.Done():
+						return false
+					}
+				}
+			}
+
+			job, reason := w.jobFor(repo, row)
 			if reason != "" {
 				skipped[reason]++
 				switch n := skipped[reason]; {
@@ -586,7 +622,7 @@ func (w *ScannerWorker) queueRepo(ctx context.Context, repo string, skipFresh bo
 			}
 			key := job.Ecosystem + "|" + job.ArtifactID
 			if job.Ecosystem != "docker" {
-				key = job.Ecosystem + "|" + job.Name + "@" + job.Version
+				key = job.Ecosystem + "|" + job.Branch + "|" + job.Name + "@" + job.Version
 			}
 			if seen[key] {
 				w.debugf("[%s] skip %s (already queued, file %s)", repo, job, row.Filename)
@@ -610,6 +646,9 @@ func (w *ScannerWorker) queueRepo(ctx context.Context, repo string, skipFresh bo
 		return
 	}
 
+	if w.cfg.ScanLicenses {
+		logInfo("[%s] Queued %d license scans", repo, licenses)
+	}
 	if len(skipped) == 0 {
 		logInfo("[%s] Queued %d scans", repo, queued)
 		return
@@ -711,6 +750,10 @@ func scanJobFor(repo string, row PackageRow) (ScanJob, string) {
 	if !scannableEcosystems[format] {
 		return ScanJob{}, fmt.Sprintf("%s packages (format not supported by the vulnerability scanners)", format)
 	}
+	branch, release := "", true
+	if format == "apk" {
+		branch, release = alpineBranch(row.Name)
+	}
 	cached := false
 	if row.Version == "" {
 		// A cached file of a proxy repository: its name is the upstream path.
@@ -724,11 +767,17 @@ func scanJobFor(repo string, row PackageRow) (ScanJob, string) {
 	if row.Name == "" {
 		return ScanJob{}, "rows without a name"
 	}
+	if !release {
+		return ScanJob{}, "apk packages outside an Alpine release (advisories exist per release, not for edge)"
+	}
+	if format == "composer" && composerBranch(row.Version) {
+		return ScanJob{}, "Composer branches (advisories cover releases only)"
+	}
 	artifactID := row.ID
 	if artifactID == "" {
 		artifactID = row.Name + "@" + row.Version
 	}
-	return ScanJob{Repo: repo, Name: row.Name, Version: row.Version, Ecosystem: format, ArtifactID: artifactID, Cached: cached}, ""
+	return ScanJob{Repo: repo, Name: row.Name, Version: row.Version, Ecosystem: format, ArtifactID: artifactID, Cached: cached, Branch: branch}, ""
 }
 
 // attachmentTagRe matches the cosign tags that hold an image's signatures,
@@ -748,8 +797,9 @@ func isSHA256Hex(s string) bool {
 var errNotListed = errors.New("package not found in repository listing")
 
 // resolveJob fills in Ecosystem and ArtifactID for a webhook job by looking
-// the package up in the repository's package listing.
-func (w *ScannerWorker) resolveJob(ctx context.Context, job ScanJob) (ScanJob, error) {
+// the package up in the repository's package listing. jobFor maps a row to the
+// job: scanJobFor or licenseJobFor.
+func (w *ScannerWorker) resolveJob(ctx context.Context, job ScanJob, jobFor func(string, PackageRow) (ScanJob, string)) (ScanJob, error) {
 	var found ScanJob
 	var lastReason string
 	err := w.listPackages(ctx, job.Repo, url.Values{"package_name": {job.Name}}, func(rows []PackageRow) bool {
@@ -757,7 +807,7 @@ func (w *ScannerWorker) resolveJob(ctx context.Context, job ScanJob) (ScanJob, e
 			if job.Version != "" && row.Version != job.Version {
 				continue
 			}
-			resolved, reason := scanJobFor(job.Repo, row)
+			resolved, reason := jobFor(job.Repo, row)
 			if reason != "" {
 				lastReason = reason
 				continue
@@ -861,15 +911,21 @@ func (w *ScannerWorker) handleWebhook(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	select {
-	case w.queue <- ScanJob{
-		Repo:    repo,
-		Name:    pkgName,
-		Version: pkgVersion,
-	}:
-		logInfo("Queued incoming webhook package %s/%s@%s", repo, pkgName, pkgVersion)
-	default:
-		logWarn("scan queue full, dropped webhook job for %s/%s@%s", repo, pkgName, pkgVersion)
+	jobs := []ScanJob{{Repo: repo, Name: pkgName, Version: pkgVersion}}
+	if w.cfg.ScanLicenses {
+		jobs = append(jobs, ScanJob{Repo: repo, Name: pkgName, Version: pkgVersion, License: true})
+	}
+	for _, job := range jobs {
+		kind := "package"
+		if job.License {
+			kind = "license scan of"
+		}
+		select {
+		case w.queue <- job:
+			logInfo("Queued incoming webhook %s %s/%s@%s", kind, repo, pkgName, pkgVersion)
+		default:
+			logWarn("scan queue full, dropped webhook job for %s %s/%s@%s", kind, repo, pkgName, pkgVersion)
+		}
 	}
 }
 
@@ -963,8 +1019,12 @@ func (w *ScannerWorker) runWorker(ctx context.Context) {
 }
 
 func (w *ScannerWorker) triggerScan(ctx context.Context, job ScanJob) {
+	if job.License {
+		w.scanLicense(ctx, job)
+		return
+	}
 	if !job.resolved() {
-		resolved, err := w.resolveJob(ctx, job)
+		resolved, err := w.resolveJob(ctx, job, w.jobFor)
 		if err != nil {
 			if errors.Is(err, errNotListed) && strings.HasPrefix(job.Version, "sha256:") {
 				// Pushed by digest and not listed on its own: a platform or
@@ -978,6 +1038,11 @@ func (w *ScannerWorker) triggerScan(ctx context.Context, job ScanJob) {
 		}
 		w.debugf("scan: resolved %s -> ecosystem=%s artifact_id=%s", job, resolved.Ecosystem, resolved.ArtifactID)
 		job = resolved
+	}
+
+	if job.Chart {
+		w.scanChart(ctx, job)
+		return
 	}
 
 	// For a multi-platform image this is the index, whose scan comes last:
@@ -1224,6 +1289,9 @@ func parseScanners(raw string) ([]string, error) {
 // qualifies it falls back to osv, which is always ready. A nil result means
 // no scanners were configured and OpenArtifact uses its default.
 func (w *ScannerWorker) scannersFor(ctx context.Context, job ScanJob) []string {
+	if job.Ecosystem == "helm" {
+		return []string{"trivy"} // the only one that checks charts
+	}
 	if len(w.cfg.Scanners) == 0 {
 		return nil
 	}
@@ -1540,6 +1608,7 @@ func (w *ScannerWorker) logConfig() {
 	w.debugf("config: OA_SCANNERS=%v (empty = server default)", w.cfg.Scanners)
 	w.debugf("config: OA_PLATFORMS=%s", platformsString(w.cfg.Platforms))
 	w.debugf("config: OA_GENERATE_SBOM=%v OA_REGISTRY=%s OA_REGISTRY_INSECURE=%v", w.cfg.GenerateSBOM, w.cfg.Registry, w.cfg.RegistryInsecure)
+	w.debugf("config: OA_SCAN_LICENSES=%v OA_SCAN_CHART_IMAGES=%v OA_SCAN_CHART_CONFIG=%v", w.cfg.ScanLicenses, w.cfg.ScanChartImages, w.cfg.ScanChartConfig)
 	w.debugf("config: OA_SBOM_GENERATORS=%s OA_SBOM_PUSH=%v OA_SBOM_BUILDKIT=%v OA_SCAN_SLOT_WAIT=%s", strings.Join(w.cfg.SBOMGenerators, ","), w.cfg.SBOMPush, w.cfg.BuildKitAttestations, w.cfg.ScanSlotWait)
 	w.debugf("config: OA_ORIGIN_SYNC=%v OA_ORIGINS=%v OA_ORIGIN_BACKOFF=%s", w.cfg.OriginSync, w.cfg.Origins, w.cfg.OriginBackoff)
 	w.debugf("config: OA_VERIFY_SIGNATURES=%v OA_IMPORT_UNSIGNED=%v OA_TRUST_KEYS=%v", w.cfg.VerifySignatures, w.cfg.ImportUnsigned, w.cfg.TrustKeys)

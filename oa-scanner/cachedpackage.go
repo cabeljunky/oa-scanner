@@ -15,12 +15,17 @@ import (
 // report false for anything that is not a package: indexes, checksums,
 // signatures and metadata.
 var cachedPackageParsers = map[string]func(file string) (name, version string, ok bool){
+	"apk":      cachedApk,
 	"cargo":    cachedCrate,
+	"composer": cachedComposerDist,
+	"cran":     cachedCRANPackage,
 	"deb":      cachedDeb,
 	"go":       cachedGoModule,
+	"helm":     cachedChart,
 	"maven":    cachedMavenArtifact,
 	"npm":      cachedNpmPackage,
 	"nuget":    cachedNupkg,
+	"pub":      cachedPubArchive,
 	"pypi":     cachedPythonPackage,
 	"rpm":      cachedRPM,
 	"rubygems": cachedGem,
@@ -37,6 +42,79 @@ func cachedPackage(format, file string) (name, version string, ok bool) {
 		return "", "", false
 	}
 	return name, version, true
+}
+
+// apkRe matches <name>-<version>[-r<release>]; the version starts with a digit.
+var apkRe = regexp.MustCompile(`^(.+)-(\d[^-]*(?:-r\d+)?)$`)
+
+// cachedApk parses <branch>/<repo>/<arch>/<name>-<version>-r<N>.apk. The source
+// package, which Alpine files its advisories under, is not needed here:
+// OpenArtifact reads it from the cached index of the directory.
+func cachedApk(file string) (string, string, bool) {
+	stem, ok := strings.CutSuffix(path.Base(file), ".apk")
+	m := apkRe.FindStringSubmatch(stem)
+	if !ok || strings.Count(file, "/") != 3 || m == nil {
+		return "", "", false
+	}
+	return m[1], m[2], true
+}
+
+// alpineReleaseRe matches the branches OpenArtifact reads an Alpine release from.
+var alpineReleaseRe = regexp.MustCompile(`^(?:alpine-|v)?\d+\.\d+(?:\.\d+)?$`)
+
+// alpineBranch returns the branch an apk listing row belongs to, which is the
+// first element of its name for hosted ("<branch>/<repo>/<name>") and proxied
+// packages, and whether it is an Alpine release. Advisories exist per release
+// only: OpenArtifact fails every scan of another branch, such as edge.
+func alpineBranch(name string) (branch string, release bool) {
+	branch, _, _ = strings.Cut(name, "/")
+	return branch, alpineReleaseRe.MatchString(branch)
+}
+
+// cachedComposerDist parses dists/<vendor>/<name>/<version>/<ref>.zip.
+func cachedComposerDist(file string) (string, string, bool) {
+	p := strings.Split(file, "/")
+	n := len(p)
+	// The name of a branch can contain slashes: dists/a/b/dev-fix/x/<ref>.zip.
+	if n < 5 || p[0] != "dists" || path.Ext(file) != ".zip" {
+		return "", "", false
+	}
+	return p[1] + "/" + p[2], strings.Join(p[3:n-1], "/"), true
+}
+
+// composerBranch reports whether a Composer version is a branch ("dev-main",
+// "1.x-dev") and not a release. A branch has no place in the version order of
+// the advisories: it would be reported with those of the oldest releases.
+func composerBranch(version string) bool {
+	v := strings.ToLower(version)
+	return strings.HasPrefix(v, "dev-") || strings.HasSuffix(v, "-dev")
+}
+
+// cranTreeRe matches the directories of a CRAN repository that hold packages:
+// sources, and binaries per platform and R version.
+var cranTreeRe = regexp.MustCompile(`^(?:src/contrib|bin/windows/contrib/[^/]+|bin/macosx/(?:[^/]+/)?contrib/[^/]+)$`)
+
+// cachedCRANPackage parses <tree>/<name>_<version>.<tar.gz|zip|tgz>.
+func cachedCRANPackage(file string) (string, string, bool) {
+	dir, base := path.Split(file)
+	if !cranTreeRe.MatchString(strings.TrimSuffix(dir, "/")) {
+		return "", "", false
+	}
+	for _, ext := range []string{".tar.gz", ".zip", ".tgz"} {
+		if stem, ok := strings.CutSuffix(base, ext); ok {
+			return strings.Cut(stem, "_")
+		}
+	}
+	return "", "", false
+}
+
+// cachedPubArchive parses api/archives/<name>-<version>.tar.gz. A package name
+// has no dashes, its version can.
+func cachedPubArchive(file string) (string, string, bool) {
+	stem, inArchives := strings.CutPrefix(file, "api/archives/")
+	stem, ok := strings.CutSuffix(stem, ".tar.gz")
+	name, version, found := strings.Cut(stem, "-")
+	return name, version, inArchives && ok && found
 }
 
 // cachedCrate parses api/v1/crates/<crate>/<version>/download.
@@ -94,6 +172,19 @@ var goEscapeRe = regexp.MustCompile(`![a-z]`)
 
 func unescapeGo(s string) string {
 	return goEscapeRe.ReplaceAllStringFunc(s, func(m string) string { return strings.ToUpper(m[1:]) })
+}
+
+// chartRe matches <name>-<semantic version>.
+var chartRe = regexp.MustCompile(`^(.+?)-(v?\d+\.\d+\.\d+(?:[-+].+)?)$`)
+
+// cachedChart parses charts/[<dir>/]<name>-<version>.tgz.
+func cachedChart(file string) (string, string, bool) {
+	stem, ok := strings.CutSuffix(path.Base(file), ".tgz")
+	m := chartRe.FindStringSubmatch(stem)
+	if !ok || !strings.HasPrefix(file, "charts/") || m == nil {
+		return "", "", false
+	}
+	return m[1], m[2], true
 }
 
 // mavenArchives are the files that carry code. A .pom only describes a version:

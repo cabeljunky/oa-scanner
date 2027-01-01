@@ -58,32 +58,22 @@ func (w *ScannerWorker) identifyCached(ctx context.Context, job ScanJob) (ScanJo
 
 	pkg := id.(packageID)
 	w.debugf("scan: %s is looked up as %s@%s (from the package header)", job, pkg.name, pkg.version)
+	if pkg.name != job.Name {
+		job.File = job.Name + "@" + job.Version
+	}
 	job.Name, job.Version = pkg.name, pkg.version
 	return job, nil
 }
 
-// readPackageHeader downloads the start of a cached package. It uses the
-// download of the API, which does not count as use of the proxy's cache.
+// readPackageHeader downloads the start of a cached package.
 func (w *ScannerWorker) readPackageHeader(ctx context.Context, job ScanJob, read func(io.Reader) (packageID, error)) (packageID, error) {
-	reqURL := fmt.Sprintf("%s/api/v1/repositories/%s/packages/%s/download", w.cfg.BaseURL, url.PathEscape(job.Repo), url.PathEscape(job.ArtifactID))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	body, err := w.downloadPackage(ctx, job)
 	if err != nil {
 		return packageID{}, err
 	}
-	if w.cfg.APIToken != "" {
-		req.Header.Set("Authorization", "Bearer "+w.cfg.APIToken)
-	}
-	resp, err := w.doWithRetry(ctx, req)
-	if err != nil {
-		return packageID{}, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return packageID{}, fmt.Errorf("package download returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
-	}
+	defer func() { _ = body.Close() }()
 
-	id, err := read(bufio.NewReader(io.LimitReader(resp.Body, maxPackageHeader)))
+	id, err := read(bufio.NewReader(io.LimitReader(body, maxPackageHeader)))
 	if err != nil {
 		return packageID{}, fmt.Errorf("read the package header: %w", err)
 	}
@@ -91,6 +81,29 @@ func (w *ScannerWorker) readPackageHeader(ctx context.Context, job ScanJob, read
 		return packageID{}, errors.New("the package header has no name or version")
 	}
 	return id, nil
+}
+
+// downloadPackage opens the file of job. It uses the download of the API, which
+// does not count as use of the proxy's cache.
+func (w *ScannerWorker) downloadPackage(ctx context.Context, job ScanJob) (io.ReadCloser, error) {
+	reqURL := fmt.Sprintf("%s/api/v1/repositories/%s/packages/%s/download", w.cfg.BaseURL, url.PathEscape(job.Repo), url.PathEscape(job.ArtifactID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	if w.cfg.APIToken != "" {
+		req.Header.Set("Authorization", "Bearer "+w.cfg.APIToken)
+	}
+	resp, err := w.doWithRetry(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		return nil, fmt.Errorf("package download returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	return resp.Body, nil
 }
 
 // readRPMHeader returns the name and "[<epoch>:]<version>-<release>" of an rpm.

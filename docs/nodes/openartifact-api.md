@@ -22,7 +22,7 @@ title: "OpenArtifact REST API"
         </tr>
         <tr>
             <th>Description</th>
-            <td>/api/v1: repositories, packages, vuln/scan, vuln/scans, vuln/scanners, sbom, sbom/generate, sbom/{id}/attach, artifacts/{id}/properties, vex/statements.</td>
+            <td>/api/v1: repositories, packages, vuln/scan, vuln/scans, vuln/scanners, license/scan, license/scans, sbom, sbom/generate, sbom/{id}/attach, artifacts/{id}/properties, vex/statements.</td>
         </tr>
         <tr>
             <th>Node Type</th>

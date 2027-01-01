@@ -1093,7 +1093,10 @@ func TestScannersFor_EcosystemSupport(t *testing.T) {
 	}{
 		{"npm", "[osv trivy grype]"},
 		{"docker", "[osv trivy grype]"},
-		{"apk", "[osv]"}, // no configured scanner lists it: fall back
+		{"apk", "[osv trivy grype]"},
+		{"composer", "[osv trivy grype]"},
+		{"pub", "[osv trivy grype]"},
+		{"cran", "[osv]"}, // trivy and grype do not support CRAN
 	}
 	for _, tt := range tests {
 		got := w.scannersFor(context.Background(), ScanJob{Repo: "r", Name: "p", Version: "1", Ecosystem: tt.ecosystem})
