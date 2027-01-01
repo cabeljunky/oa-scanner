@@ -228,10 +228,10 @@ func notAnImage(desc *remote.Descriptor) string {
 // scanImage handles a docker job: expands a multi-platform index into its
 // platforms and scans each of them.
 func (w *ScannerWorker) scanImage(ctx context.Context, job ScanJob) {
-	// Images in proxy repositories cannot get an SBOM in OpenArtifact, so
-	// inspecting them in the registry (which makes the proxy fetch manifests
-	// from its upstream) is only worth it when origin sync uses the result.
-	if job.Platform == "" && !w.cfg.OriginSync {
+	// Inspecting an image in a proxy repository makes the proxy fetch manifests
+	// from its upstream. Without a place for its SBOM that is only worth it
+	// when origin sync uses the result.
+	if job.Platform == "" && !w.cfg.OriginSync && !job.proxySBOM() {
 		if info, err := w.repositoryInfo(ctx, job.Repo); err == nil && strings.EqualFold(info.RepoType, "proxy") {
 			w.debugf("platforms: %s is in proxy repository %q; scanned as one image without registry lookups", job, job.Repo)
 			w.scanOne(ctx, job)
@@ -254,6 +254,17 @@ func (w *ScannerWorker) scanImage(ctx context.Context, job ScanJob) {
 			// Without registry access the image is scanned as one artifact.
 			w.debugf("platforms: cannot inspect %s (%v); scanning it as a single image", job, err)
 		case len(subs) > 0:
+			if job.proxySBOM() {
+				cached, err := w.cachedPlatforms(ctx, job, subs)
+				if err != nil {
+					logWarn("Scan skipped for %s: cannot tell which of its platforms were pulled through the proxy: %v", job, err)
+					return
+				}
+				if n := len(subs) - len(cached); n > 0 {
+					w.debugf("platforms: %d platforms of %s were not pulled through the proxy and are not scanned", n, job)
+				}
+				subs = cached
+			}
 			names := make([]string, len(subs))
 			for i, s := range subs {
 				names[i] = s.Platform
@@ -331,6 +342,16 @@ func (w *ScannerWorker) attachIndexSBOM(ctx context.Context, job ScanJob, subs [
 	doc := mergeSBOMs(docs)
 	source := fmt.Sprintf("the SBOMs of %d platforms", len(docs))
 
+	if job.proxySBOM() {
+		where, err := w.storeProxySBOM(ctx, job, doc, "oa-scanner")
+		if err != nil {
+			logError("Storing the SBOM of the index of %s failed: %v", job, err)
+			return false
+		}
+		logInfo("Stored the SBOM of %s (index %s, from %s), %s", job, job.ArtifactID, source, where)
+		return true
+	}
+
 	ok, reason := w.openArtifactSBOMFrom(ctx, job, componentsFromSBOM(doc), source)
 	if ok {
 		return true
@@ -355,6 +376,9 @@ func (w *ScannerWorker) attachIndexSBOM(ctx context.Context, job ScanJob, subs [
 // imageSBOM returns the SBOM document attached to job's digest in the
 // OpenArtifact registry (referrer or cosign tag), or nil.
 func (w *ScannerWorker) imageSBOM(ctx context.Context, job ScanJob) []byte {
+	if job.proxySBOM() {
+		return w.storedSBOM(ctx, job)
+	}
 	atts, err := w.discoverAttachments(ctx, w.imageRepo(job), job.ArtifactID, "")
 	if err != nil {
 		w.debugf("sbom: cannot list attachments of %s: %v", job, err)

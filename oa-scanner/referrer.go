@@ -93,7 +93,11 @@ func pushReferrer(repo name.Repository, subjectDigest, artifactType string, blob
 	if err != nil {
 		return "", false, fmt.Errorf("subject %s: %w", subjectDigest, err)
 	}
+	return pushReferrerOf(repo, *subjectDesc, artifactType, blob, annotations, opts)
+}
 
+// pushReferrerOf is pushReferrer for a subject that repo need not hold.
+func pushReferrerOf(repo name.Repository, subjectDesc v1.Descriptor, artifactType string, blob referrerBlob, annotations map[string]string, opts []remote.Option) (string, bool, error) {
 	config := static.NewLayer([]byte("{}"), ociEmptyMediaType)
 	layer := static.NewLayer(blob.data, types.MediaType(blob.mediaType))
 	configDesc, err := blobDescriptor(config, ociEmptyMediaType, nil)
@@ -163,6 +167,14 @@ func blobDescriptor(l v1.Layer, mediaType string, annotations map[string]string)
 func pushSBOMReferrer(repo name.Repository, subjectDigest string, doc []byte, source string, opts []remote.Option) (string, bool, error) {
 	mt := sbomMediaType(doc)
 	return pushReferrer(repo, subjectDigest, mt,
+		referrerBlob{data: doc, mediaType: mt},
+		map[string]string{referrerSourceAnnot: source}, opts)
+}
+
+// pushSBOMReferrerOf is pushSBOMReferrer for an image that repo need not hold.
+func pushSBOMReferrerOf(repo name.Repository, subject v1.Descriptor, doc []byte, source string, opts []remote.Option) (string, bool, error) {
+	mt := sbomMediaType(doc)
+	return pushReferrerOf(repo, subject, mt,
 		referrerBlob{data: doc, mediaType: mt},
 		map[string]string{referrerSourceAnnot: source}, opts)
 }

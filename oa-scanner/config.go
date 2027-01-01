@@ -150,6 +150,7 @@ func buildConfig(src configSource, args []string) (Config, error) {
 	}
 	cfg.ScanSlotWait = src.duration("OA_SCAN_SLOT_WAIT", 15*time.Minute)
 	cfg.SBOMPush = src.boolean("OA_SBOM_PUSH", true)
+	cfg.ProxySBOMRepo = strings.TrimSpace(src("OA_PROXY_SBOM_REPO"))
 	cfg.BuildKitAttestations = src.boolean("OA_SBOM_BUILDKIT", true)
 	cfg.ScanSlotPoll = 15 * time.Second
 	cfg.Registry, cfg.RegistryInsecure = registryFromURL(cfg.BaseURL)
@@ -215,6 +216,7 @@ var yamlKeys = map[string]string{
 	"sbom.generators": "OA_SBOM_GENERATORS",
 	"sbom.push":       "OA_SBOM_PUSH",
 	"sbom.buildkit":   "OA_SBOM_BUILDKIT",
+	"sbom.proxy_repo": "OA_PROXY_SBOM_REPO",
 
 	"registry.host":     "OA_REGISTRY",
 	"registry.insecure": "OA_REGISTRY_INSECURE",
