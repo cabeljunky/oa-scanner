@@ -112,6 +112,7 @@ type ScannerWorker struct {
 	scanned     sbomState     // docker repo|digest scanned in the current sweep
 	oaSBOMDone  sbomState     // listing rows OpenArtifact already generated an SBOM for this run
 	originPause sync.Map      // origin registry host -> paused until (rate limit)
+	cachedIDs   sync.Map      // repo|row id of a cached deb or rpm -> packageID from its header
 	history     scanHistory   // stored scans per repository, read by the startup sweep
 }
 
@@ -140,7 +141,7 @@ var scannerSupport = func() map[string]map[string]bool {
 	}
 	common := []string{"cargo", "go", "maven", "npm", "nuget", "pypi", "rubygems", "deb", "rpm", "docker"}
 	return map[string]map[string]bool{
-		"osv":   set(append(common, "helm")...),
+		"osv":   set(common...),
 		"trivy": set(common...),
 		"grype": set(common...),
 	}
@@ -166,6 +167,7 @@ type ScanJob struct {
 	ImagePath    string // docker: image path inside the repository as the registry knows it (default Name)
 	ImageMissing bool   // docker: the image could not be found in the OpenArtifact registry
 	SBOMAttached bool   // docker: an SBOM was just attached (e.g. from BuildKit); wait for its ingestion on 422
+	Cached       bool   // a cached file of a proxy repository; Name and Version come from its path
 	SkipIfFresh  bool   // startup sweep: skip when scanned after the last scheduled scan (recentlyScanned)
 }
 
@@ -209,7 +211,7 @@ type PackageRow struct {
 // scanners understand (osv; trivy and grype support a subset). Docker images
 // are scanned separately from their SBOM by manifest digest.
 var scannableEcosystems = map[string]bool{
-	"cargo": true, "deb": true, "go": true, "helm": true, "maven": true,
+	"cargo": true, "deb": true, "go": true, "maven": true,
 	"npm": true, "nuget": true, "pypi": true, "rpm": true, "rubygems": true,
 }
 
@@ -709,14 +711,24 @@ func scanJobFor(repo string, row PackageRow) (ScanJob, string) {
 	if !scannableEcosystems[format] {
 		return ScanJob{}, fmt.Sprintf("%s packages (format not supported by the vulnerability scanners)", format)
 	}
-	if row.Name == "" || row.Version == "" {
-		return ScanJob{}, "rows without name or version"
+	cached := false
+	if row.Version == "" {
+		// A cached file of a proxy repository: its name is the upstream path.
+		name, version, ok := cachedPackage(format, row.Name)
+		if !ok {
+			return ScanJob{}, "files without a package version (proxy indexes and metadata)"
+		}
+		row.Name, row.Version = name, version
+		cached = true
+	}
+	if row.Name == "" {
+		return ScanJob{}, "rows without a name"
 	}
 	artifactID := row.ID
 	if artifactID == "" {
 		artifactID = row.Name + "@" + row.Version
 	}
-	return ScanJob{Repo: repo, Name: row.Name, Version: row.Version, Ecosystem: format, ArtifactID: artifactID}, ""
+	return ScanJob{Repo: repo, Name: row.Name, Version: row.Version, Ecosystem: format, ArtifactID: artifactID, Cached: cached}, ""
 }
 
 // attachmentTagRe matches the cosign tags that hold an image's signatures,
@@ -978,7 +990,13 @@ func (w *ScannerWorker) triggerScan(ctx context.Context, job ScanJob) {
 		w.scanImage(ctx, job) // expands multi-platform images
 		return
 	}
-	w.scanOne(ctx, job)
+
+	identified, err := w.identifyCached(ctx, job)
+	if err != nil {
+		logWarn("Scan skipped for %s: its file could not be read, and its name and version alone give wrong results: %v", job, err)
+		return
+	}
+	w.scanOne(ctx, identified)
 }
 
 // scanOne requests the scan of one artifact (one platform of an image),

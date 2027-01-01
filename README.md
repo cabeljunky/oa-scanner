@@ -24,15 +24,31 @@ per artifact to `POST /api/v1/repositories/{name}/vuln/scan`:
 
 | Repository format | Request | Notes |
 |---|---|---|
-| `cargo`, `deb`, `go`, `helm`, `maven`, `npm`, `nuget`, `pypi`, `rpm`, `rubygems` | `artifact_id` = listing row id, `ecosystem` = format, `package_name`, `package_version` | One scan per name@version; extra files of the same version (jar + pom, …) are not scanned twice |
+| `cargo`, `deb`, `go`, `maven`, `npm`, `nuget`, `pypi`, `rpm`, `rubygems` | `artifact_id` = listing row id, `ecosystem` = format, `package_name`, `package_version` | One scan per name@version; extra files of the same version (jar + pom, …) are not scanned twice |
 | `docker` | `ecosystem: docker`, `artifact_id` = manifest digest (`sha256:…`) | OpenArtifact scans the packages of the image's **SBOM**. Layer blobs (`<image>/blobs/sha256:…`) are skipped; tags pointing to the same manifest are scanned once. An image pushed without an SBOM answers `422 no_sbom`, which is logged as a warning. |
-| anything else (`raw`, `terraform`, …) | – | Skipped: not supported by OpenArtifact's scanners |
+| anything else (`helm`, `raw`, `terraform`, …) | – | Skipped: not supported by OpenArtifact's scanners |
 
 Each repository sweep logs a summary, e.g.
 `[INFO]  [dhi-io] Queued 3 scans, skipped 104 docker layer blobs (the image is scanned via its manifest)`.
 
 Webhook events only carry repository, name and version. The worker looks the
 package up in the listing (`?package_name=`) to resolve its id or digest before requesting the scan.
+
+### Packages in proxy repositories
+
+OpenArtifact lists a cached file of a proxy repository with its upstream path as
+the name and without a version. oa-scanner reads the package from that path, for
+example `pool/main/c/curl/curl_7.88.1-10_amd64.deb`. Only packages that were
+downloaded through the proxy are in its cache, so only those are scanned. Package
+indexes, metadata and Maven `.pom` files are skipped.
+
+For `deb` and `rpm` the path is not enough: it leaves out the epoch of the
+version and, for a `deb`, the source package that Debian and Ubuntu file their
+advisories under. oa-scanner reads both from the start of the cached file, once
+per package and run. The result of `libssl3` is therefore named after its source
+package, `openssl`. This needs the `read` permission on the repository. A file
+that cannot be read, for example because it is quarantined, is skipped with a
+warning, because its name alone would give a wrong result.
 
 ### Multi-platform images
 
@@ -342,7 +358,6 @@ requests scanners that can do the job:
    | `cargo`, `go`, `maven`, `npm`, `nuget`, `pypi`, `rubygems` | ✓ | ✓ | ✓ |
    | `deb`, `rpm` (`trivy`/`grype` need the distribution release, otherwise OpenArtifact substitutes `osv`) | ✓ | ✓ | ✓ |
    | `docker` (packages of the image SBOM) | ✓ | ✓ | ✓ |
-   | `helm` | ✓ | – | – |
 
 2. **Readiness.** If `trivy` or `grype` is configured, oa-scanner asks
    `GET /api/v1/repositories/{name}/vuln/scanners` which scanners are ready.
@@ -358,7 +373,7 @@ requests scanners that can do the job:
    If the check itself fails, the configured scanners are requested as-is.
 
 3. **Fallback.** When none of the configured scanners qualifies, for example
-   `OA_SCANNERS=trivy` for a `helm` chart, the scan falls back to `osv`, which is
+   `OA_SCANNERS=trivy` while `trivy` is not ready, the scan falls back to `osv`, which is
    always ready. A package is never left unscanned because of the scanner choice.
 
 The scanners used are logged per scan:
